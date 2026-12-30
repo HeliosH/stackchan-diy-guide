@@ -70,7 +70,7 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 <li><code>--voice</code> 优先于配置中的 <code>voice</code>。默认音色可在 <code>[tts.say]</code> 中调整。说“开启新对话”会清空桥接程序中的上下文，不会删除服务端记录。</li>
 </ul>
 <h3 id="接入其他协议">接入其他协议</h3>
-<p>在 <a href="providers/__init__.py">providers</a> 中实现对应接口，并把构造函数登记到 <code>PROVIDERS</code> 的相应模块。构造参数来自 <code>[模块名.服务名]</code>，配置文件不能执行任意 Python 代码。ASR 的 <code>transcribe(pcm)</code> 返回文字，TTS 的 <code>synthesize(text)</code> 返回音频，Agent 的 <code>ask(text)</code> 返回回复，<code>reset()</code> 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 <a href="providers/audio.py">WAV 转换函数</a>。新增服务的协议测试可参考 <a href="tests/test_providers.py">test_providers.py</a>。</p>
+<p>在 <a href="providers/__init__.py">providers</a> 中实现对应接口，并把构造函数登记到 <code>PROVIDERS</code> 的相应模块。构造参数来自 <code>[模块名.服务名]</code>，配置文件不能执行任意 Python 代码。ASR 的 <code>transcribe(pcm)</code> 返回文字，TTS 的 <code>synthesize(text)</code> 返回音频，Agent 的 <code>ask(text, *, progress=None)</code> 返回回复。支持工具的服务可调用 <code>progress(&quot;RUN&quot;)</code> 或 <code>progress(&quot;EDIT&quot;)</code> 上报活动。<code>reset()</code> 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 <a href="providers/audio.py">WAV 转换函数</a>。新增服务的协议测试可参考 <a href="tests/test_providers.py">test_providers.py</a>。</p>
 <h2 id="编译并刷写-cores3">编译并刷写 CoreS3</h2>
 <ol>
 <li><p>用支持数据的 USB-C 线接上板子。运行下列命令编译并查找串口。第一次编译会下载 ESP32 工具链，需预留数 GB 空间。</p>
@@ -91,9 +91,19 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 </code></pre>
 <pre><code class="language-bash">.venv/bin/python bridge.py --project ..
 </code></pre>
-<p>把 <code>--project</code> 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 <code>--port /dev/cu.usbmodemXXXX</code>。串口断开或板子重启后，确认串口名再重新启动桥接程序。</p>
+<p>把 <code>--project</code> 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 <code>--port /dev/cu.usbmodemXXXX</code>。普通对话和 <code>--echo</code> 会等待设备接入并自动重连。刷写固件或运行独立的扬声器测试前，请先用 Ctrl+C 退出占用串口的桥接程序。</p>
 </li>
 </ol>
+<h2 id="状态表情和-usb-自动重连">状态表情和 USB 自动重连</h2>
+<p>升级时需要同时更新 Mac 程序和 CoreS3 固件。语音对话默认启用状态联动。桌宠会在识别语音时显示提示，思考时抬眼，执行命令时转动眼珠，修改文件时眼睛变成尖括号，收到回复后眯眼笑。正常播报仍可轻点打断。完成表示 Agent 已给出回复，任务结果以回复为准。默认只读模式下，通常不会出现修改文件的表情。</p>
+<p>USB 断开后请保持 Mac 端程序运行，接回原设备即可。桥接每隔约 1.5 秒重试，优先按首次握手成功的 USB 序列号找回设备。即使系统分配了新串口名也能认回。没有序列号时只使用原串口。切换到另一块板子需要重新启动程序。Mac 端运行期间保留对话，重启程序会开始新会话。</p>
+<p>若执行中断开，后台任务可能仍会完成。桥接不会自动重复提交指令。请先检查终端里的结果，特别是允许写入时。等待回复的设备在约 9 秒未收到状态更新后回到待机。断线期间完成的回复不会在重连后自动补播。</p>
+<h3 id="可选的其他-codex-会话联动">可选的其他 Codex 会话联动</h3>
+<p>从屏幕按住说话发起的 Codex 任务无需额外设置。若希望这个仓库里其他本地 Codex 会话也能在空闲时驱动桌宠，可使用 <a href="hooks.example.json">项目钩子模板</a>。模板只适用于本仓库的目录结构。先检查 <a href="activity.py">activity.py</a> 和模板，确认信任代码后，在 <code>codex-integration/</code> 运行以下命令。如果已有项目钩子，请手动合并需要的事件，<code>cp -n</code> 会保留原文件。</p>
+<pre><code class="language-bash">mkdir -p ../.codex
+cp -n hooks.example.json ../.codex/hooks.json
+</code></pre>
+<p>在支持 <a href="https://developers.openai.com/codex/hooks/">Codex Hooks</a> 的本地客户端中信任该项目并审阅钩子，CLI 可使用 <code>/hooks</code>。钩子只在本机的 <code>.cache/desktop-status</code> 写入一个状态名，不保存提示词、命令或输出。语音对话优先，空闲时每秒读取最新状态。完成和中断显示约 4 秒，其他状态最多保留 3 分钟。只显示最新会话活动，不朗读其他会话的内容。</p>
 <h2 id="日常使用">日常使用</h2>
 <ul>
 <li><strong>按住说话</strong>。每段约 0.35 至 15 秒，松手或到达上限就提交。等 <code>按住说话</code> 再提下一个问题。没有持续监听或语音唤醒。</li>
@@ -123,7 +133,7 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 <td>用伪终端模拟录音、坏包与分块回传。运行 <code>.venv/bin/python -m unittest discover -s tests -v</code>。</td>
 </tr>
 </tbody></table></div>
-<p>USB 串口以 115200 打开。握手为 <code>STACKCHAN 1</code> / <code>READY 1</code>。板端发 <code>REC 序号 字节数 CRC32</code> 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 <code>PLAY 序号 字节数 CRC32</code> 应答，板端用 <code>NEXT 序号 字节偏移</code> 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。</p>
+<p>USB 串口以 115200 打开。握手为 <code>STACKCHAN 1</code> / <code>READY 1</code>。Mac 端用 <code>STATE 序号 状态名</code> 更新表情，序号 0 的状态仅在空闲时显示。板端发 <code>REC 序号 字节数 CRC32</code> 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 <code>PLAY 序号 字节数 CRC32</code> 应答，板端用 <code>NEXT 序号 字节偏移</code> 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。</p>
 <p>CoreS3 的外部 PSRAM 使用四线模式。若串口输出 <code>opi psram: PSRAM ID read error</code> 或屏幕显示 <code>PSRAM unavailable</code>，检查 <a href="firmware/platformio.ini">platformio.ini</a> 中的 <code>qio_qspi</code> 配置，重新构建并刷写。扬声器测试通过 <code>INFO</code> 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 <code>TEST DONE</code> 表示播放任务结束，实际声音需现场确认。</p>
 <p>若停在 <code>请连接电脑并启动助手</code>，检查数据线、串口占用和 Mac 端进程。若出现 <code>请查看电脑终端</code>，先看终端原因，再分别用 <code>--self-test</code>、<code>--ask</code> 和 <code>--echo</code> 定位问题。硬件规格和下载模式见 <a href="https://docs.m5stack.com/en/core/CoreS3">M5Stack CoreS3 官方说明</a>。</p>
 <footer>由 Markdown 自动生成。PDF 保持历史版本，接线与固件以本页面为准。自制路线尚需实物验收。</footer></main></body></html>

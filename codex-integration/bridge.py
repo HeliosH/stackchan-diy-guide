@@ -1,5 +1,8 @@
 """CoreS3 USB voice companion. Audio on the wire is mono PCM16 LE."""
 import argparse
+import queue
+import time
+from concurrent.futures import ThreadPoolExecutor
 import re
 import subprocess
 import sys
@@ -9,6 +12,7 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 
+from activity import desktop_phase
 from providers import ASR, TTS, Agent, Settings
 from providers.audio import MAX_INPUT, MAX_REPLY, RATE, encode_wav
 
@@ -79,15 +83,106 @@ def speaker_test(port, pcm):
     raise RuntimeError("未收到设备握手，请检查固件和串口")
 
 
-def serve(port, respond):
+class VoiceSession:
+    """Keep providers across connections. Only the main thread touches USB."""
+    def __init__(self, executor, respond):
+        self.executor = executor
+        self.respond = respond
+        self.pending = None
+
+    def __call__(self, port, turn, pcm):
+        if self.pending and not self.pending.done():
+            raise RuntimeError("上一轮仍在执行，请稍后重试")
+        events = queue.SimpleQueue()
+        self.pending = self.executor.submit(self.respond, pcm, events.put)
+        phase = "ASR"
+        sent = 0
+        hold = 0
+        while True:
+            now = time.monotonic()
+            if not sent or now - sent >= 2:
+                port.write(f"STATE {turn} {phase}\n".encode())
+                sent = now
+            # A reset during a slow model call invalidates this turn. Never
+            # replay its audio or submit the same task again on reconnect.
+            if port.in_waiting and port.readline(100).strip() == b"STACKCHAN 1":
+                raise serial.SerialException("设备已重启")
+            if self.pending.done() and events.empty() and now >= hold:
+                return self.pending.result()
+            if now < hold:
+                time.sleep(0.05)
+                continue
+            try:
+                next_phase = events.get(timeout=0.15)
+            except queue.Empty:
+                continue
+            if next_phase != phase:
+                phase, sent = next_phase, 0
+                if phase in {"RUN", "EDIT", "DONE"}:
+                    hold = time.monotonic() + 0.65
+
+
+def port_candidates():
+    return [d for d in list_ports.comports()
+            if d.vid == 0x303A and d.device.startswith("/dev/cu.")]
+
+
+def select_port(devices, requested, identity):
+    if identity:
+        matches = [d for d in devices if d.serial_number == identity]
+    elif requested:
+        matches = [d for d in devices if d.device == requested]
+    else:
+        matches = devices
+    return matches[0] if len(matches) == 1 else None
+
+
+def connect_loop(requested, respond):
+    identity = None
+    waiting = False
+    while True:
+        try:
+            devices = port_candidates()
+            device = select_port(devices, requested, identity)
+            if not device:
+                if not waiting:
+                    print("等待原设备重新连接…" if identity else
+                          "等待 CoreS3。多台设备请用 --port 指定串口。", flush=True)
+                    waiting = True
+            else:
+                waiting = False
+                print(f"正在连接 {device.device}…", flush=True)
+                with serial.Serial(device.device, 115200, timeout=6, write_timeout=5,
+                                   exclusive=True) as port:
+                    def connected():
+                        nonlocal identity, requested
+                        identity = device.serial_number
+                        requested = device.device
+
+                    serve(port, respond, connected)
+        except (serial.SerialException, OSError) as exc:
+            print(f"USB 连接中断，正在重试：{exc}", file=sys.stderr)
+        time.sleep(1.5)
+
+
+def serve(port, respond, on_connected=lambda: None):
     connected = False
+    last_seen = time.monotonic()
     while True:
         line = port.readline(100).strip()
+        if not line:
+            # A long recording or playback intentionally pauses idle beacons.
+            if (not connected or time.monotonic() - last_seen > 55 or
+                    not any(d.device == port.port for d in port_candidates())):
+                raise serial.SerialException("未收到设备心跳")
+            continue
+        last_seen = time.monotonic()
         if line == b"STACKCHAN 1":
-            port.write(b"READY 1\n")
+            port.write(f"READY 1\nSTATE 0 {desktop_phase()}\n".encode())
             if not connected:
                 print("已连接。按住屏幕说话，松开发送。", flush=True)
                 connected = True
+                on_connected()
             continue
         match = re.fullmatch(rb"REC (\d{1,10}) (\d{1,6}) (\d{1,10})", line)
         if not connected or not match:
@@ -97,37 +192,44 @@ def serve(port, respond):
             pcm = receive(port, size)
             if zlib.crc32(pcm) != checksum:
                 raise ValueError("录音校验失败")
-            reply = respond(pcm)
+            reply = respond(port, turn, pcm)
             send_audio(port, turn, reply)
+            last_seen = time.monotonic()
+        except serial.SerialException:
+            raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"本轮失败：{exc}", file=sys.stderr)
             port.write(f"ERROR {turn}\n".encode())
 
 
 def find_port():
-    devices = [d.device for d in list_ports.comports()
-               if d.vid == 0x303A and d.device.startswith("/dev/cu.")]
+    devices = [d.device for d in port_candidates()]
     if len(devices) != 1:
         raise RuntimeError("请接入一台 CoreS3，或用 --port 指定串口。"
                            f" 当前候选：{devices}")
     return devices[0]
 
 
-def answer(text: str, agent: Agent, tts: TTS) -> bytes:
+def answer(text: str, agent: Agent, tts: TTS, progress=None) -> bytes:
     print("你说：", text, flush=True)
-    reply = agent.ask(text)
+    if progress:
+        progress("THINK")
+        reply = agent.ask(text, progress=progress)
+        progress("DONE")
+    else:
+        reply = agent.ask(text)
     print("回复：", reply, flush=True)
     return tts.synthesize(spoken(reply))
 
 
-def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS) -> bytes:
+def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS, progress=None) -> bytes:
     text = asr.transcribe(pcm).strip()
     if text.rstrip("。！？!?.") in ("重新开始对话", "开启新对话"):
         agent.reset()
         return tts.synthesize("好的，我们重新聊。")
     if not text:
         return tts.synthesize("没听清，请再说一遍。")
-    return answer(text, agent, tts)
+    return answer(text, agent, tts, progress)
 
 
 def main():
@@ -146,7 +248,7 @@ def main():
     parser.add_argument("--allow-edits", action="store_true")
     opts = parser.parse_args()
     if opts.echo:
-        respond = lambda pcm: pcm
+        return connect_loop(opts.port, lambda port, turn, pcm: pcm)
     else:
         settings = Settings(opts.config)
         tts = settings.tts(opts.voice)
@@ -177,13 +279,11 @@ def main():
             print(opts.out)
             return
 
-        def respond(pcm):
-            return voice_turn(pcm, asr, agent, tts)
+        def respond(pcm, progress):
+            return voice_turn(pcm, asr, agent, tts, progress)
 
-    device = opts.port or find_port()
-    print(f"等待 {device} 上的 StackChan 固件…", flush=True)
-    with serial.Serial(device, 115200, timeout=6, write_timeout=5, exclusive=True) as port:
-        serve(port, respond)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        connect_loop(opts.port, VoiceSession(executor, respond))
 
 
 if __name__ == "__main__":

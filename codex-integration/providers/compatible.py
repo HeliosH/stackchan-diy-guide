@@ -87,7 +87,7 @@ class Chat(Endpoint):
     def reset(self) -> None:
         self.history.clear()
 
-    def ask(self, text: str) -> str:
+    def ask(self, text: str, *, progress=None) -> str:
         system = {"role": "system", "content": "你是桌面机器人。用适合朗读的简短中文回答。"
                   "输入来自语音转写，意图不清时请先确认。你不能访问电脑或执行命令。"}
         user = {"role": "user", "content": text}

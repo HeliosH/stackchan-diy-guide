@@ -1,6 +1,5 @@
 import io
 import os
-import subprocess
 import tempfile
 import threading
 import unittest
@@ -15,7 +14,8 @@ from providers.local import Codex
 
 
 class BridgeTest(unittest.TestCase):
-    def test_serial_round_trip(self):
+    @patch("bridge.desktop_phase", return_value="IDLE")
+    def test_serial_round_trip(self, _phase):
         # Simulate an ESP32 on a real pseudo-terminal, including boot noise,
         # a corrupt frame, and audio that doesn't end on a block boundary.
         master, slave = os.openpty()
@@ -25,7 +25,7 @@ class BridgeTest(unittest.TestCase):
         with serial.Serial(os.ttyname(slave), 115200, timeout=2) as port:
             def run():
                 try:
-                    bridge.serve(port, lambda pcm: pcm)
+                    bridge.serve(port, lambda port, turn, pcm: pcm)
                 except (serial.SerialException, OSError):
                     pass
 
@@ -41,7 +41,7 @@ class BridgeTest(unittest.TestCase):
                 return data
 
             device.write(b"boot\nSTACKCHAN 1\n")
-            self.assertEqual(read(8), b"READY 1\n")
+            self.assertEqual(read(21), b"READY 1\nSTATE 0 IDLE\n")
             device.write(b"REC 7 2 0\nxx")
             self.assertEqual(read(8), b"ERROR 7\n")
             pcm = bytes(range(256)) * 23
@@ -93,16 +93,23 @@ class BridgeTest(unittest.TestCase):
 
         def cli(args, **kwargs):
             calls.append(args)
-            self.assertIn("--dangerously", kwargs["input"])
+            kwargs["stdin"].seek(0)
+            self.assertIn("--dangerously", kwargs["stdin"].read())
             self.assertNotIn("--dangerously", args)
             Path(args[args.index("-o")+1]).write_text("回答")
-            return subprocess.CompletedProcess(args, 0,
-                '{"type":"thread.started","thread_id":"' + thread + '"}\n', "")
+            proc = Mock(returncode=0, stdout=[
+                '{"type":"thread.started","thread_id":"' + thread + '"}',
+                '{"type":"item.started","item":{"type":"command_execution"}}',
+                '{"type":"item.completed","item":{"type":"file_change"}}',
+            ])
+            return Mock(__enter__=Mock(return_value=proc), __exit__=Mock(return_value=False))
 
-        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", cli):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen", cli):
             chat = Codex(Path(tmp))
             for _ in range(2):
-                self.assertEqual(chat.ask("--dangerously"), "回答")
+                phases = []
+                self.assertEqual(chat.ask("--dangerously", progress=phases.append), "回答")
+                self.assertEqual(phases, ["RUN", "EDIT", "THINK"])
             chat.reset()
             self.assertIsNone(chat.thread)
         self.assertIn("read-only", calls[0])

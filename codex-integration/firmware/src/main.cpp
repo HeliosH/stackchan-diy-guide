@@ -13,6 +13,13 @@ M5Canvas face(&M5.Display);
 int16_t *audio;
 enum State { idle, listening, waiting, fetching, speaking, error };
 State state = idle;
+enum Phase { rest, recognizing, thinking, running, editing, done, stopped };
+Phase phase = rest;
+const char *const phaseNames[] = {"IDLE", "ASR", "THINK", "RUN", "EDIT", "DONE", "STOP"};
+const char *const phaseLabels[] = {"按住说话", "正在识别语音", "让我想想", "正在执行命令",
+                                   "正在修改文件", "完成啦", "任务已停止"};
+uint32_t lastStatus, smileAt;
+bool liveStatus, smiling;
 uint32_t since, lastReady, lastHello, turn, lastFrame;
 size_t recorded, playSamples;
 bool paired, touched, testingSpeaker;
@@ -22,6 +29,17 @@ const char *problem;
 bool online() { return paired && millis() - lastReady < 4500; }
 
 void enter(State next) {
+    if (next == idle && state == speaking && !testingSpeaker && phase == done) {
+        smileAt = millis();
+        smiling = true;
+    }
+    if (next == waiting) {
+        lastStatus = millis();
+        phase = recognizing;
+    } else if (next == idle || next == listening) {
+        phase = rest;
+    }
+    if (next == listening) smiling = false;
     state = next;
     since = millis();
     lastFrame = since - 100;
@@ -42,10 +60,15 @@ void drawFace() {
     lastFrame = now;
     const uint32_t elapsed = now - since;
     const int bob = roundf(3 * sinf(now * .0026f));
-    const int look = state == waiting ? 9 : roundf(4 * sinf(now * .0012f));
+    if (now - smileAt > 1800) smiling = false;
+    Phase visible = state == waiting ? phase : rest;
+    if (state == idle && online()) visible = smiling ? done : phase;
+    const bool busy = visible == running || visible == editing;
+    const int look = visible == thinking ? 9 : roundf(4 * sinf(now * .0012f));
     const int y = 98 + bob - (state == waiting ? 9 : 0);
-    const bool blink = state == error || (now % 3890 < 125 && state != listening);
-    const uint16_t accent = state == error ? coral : mint;
+    const bool blink = state == error || visible == stopped || (now % 3890 < 125 && state != listening);
+    const uint16_t accent = state == error || visible == stopped ? coral :
+                            visible == editing ? 0xFE68 : visible == running ? 0x6E7F : mint;
     face.fillScreen(ink);
     face.setTextDatum(middle_center);
     face.setTextColor(accent);
@@ -54,7 +77,17 @@ void drawFace() {
     for (int side : {-1, 1}) {
         const int x = 160 + side * 66 + look;
         face.fillRoundRect(x - 15, y + 29, 30, 7, 3, 0xB30C);
-        if (blink) {
+        if (visible == done) {
+            for (int i = -16; i <= 16; ++i)
+                face.fillCircle(x+i, y-6+i*i/18, 3, milk);
+        } else if (visible == editing) {
+            // A pair of animated angle brackets.
+            for (int i = -14; i <= 14; ++i)
+                face.fillCircle(x+side*(8-abs(i)), y+i, 3, accent);
+        } else if (visible == running) {
+            face.fillRoundRect(x-17, y-10, 34, 20, 9, milk);
+            face.fillCircle(x+roundf(9*sinf(now*.009f)), y, 6, ink);
+        } else if (blink) {
             face.fillRoundRect(x - 17, y, 34, 5, 2, milk);
         } else {
             int h = state == listening ? 47 : 38;
@@ -70,19 +103,21 @@ void drawFace() {
             peak = std::max(peak, abs(int(audio[i])));
         int h = std::min(16, 3 + peak / 850);
         face.fillEllipse(160, mouth, 17, h, coral);
-    } else if (state == waiting || state == fetching) {
+    } else if (visible == done) {
+        face.fillRoundRect(144, mouth-6, 32, 17, 8, coral);
+    } else if (busy || visible == thinking || state == waiting || state == fetching) {
         for (int i = 0; i < 3; ++i)
-            face.fillCircle(146 + i*14, mouth - (elapsed / 250 % 3 == i ? 6 : 0), 4, mint);
+            face.fillCircle(146 + i*14, mouth - (elapsed / 250 % 3 == i ? 6 : 0), 4, accent);
     } else {
         for (int i = -17; i <= 17; ++i)
             face.fillCircle(160 + i, mouth + (state == error ? 1 : -1) * i*i/40, 2, milk);
     }
-    const char *label = online() ? "按住说话" : "请连接电脑并启动助手";
+    const char *label = online() ? phaseLabels[visible] : "请连接电脑并启动助手";
     if (state == listening) {
         label = "松开发送";
         face.fillRoundRect(50, 177, 220, 4, 2, 0x31CA);
         face.fillRect(50, 177, recorded * 220 / recordLimit, 4, mint);
-    } else if (state == waiting) label = "让我想想";
+    } else if (state == waiting) label = phaseLabels[visible];
     else if (state == fetching) label = "准备回答";
     else if (state == speaking) label = "轻点停止播报";
     else if (state == error) label = problem;
@@ -153,13 +188,25 @@ void playReply(unsigned id, uint32_t bytes, uint32_t crc) {
 
 void command() {
     unsigned id, bytes, crc;
-    if (line == "READY 1") {
+    char name[10];
+    if (sscanf(line.c_str(), "STATE %u %9s", &id, name) == 2) {
+        // Zero is idle desktop activity. A voice turn always has priority.
+        const bool desktop = id == 0 && state == idle && online();
+        if (!desktop && !(state == waiting && id == turn)) return;
+        for (unsigned i = 0; i < sizeof(phaseNames)/sizeof(*phaseNames); ++i) {
+            if (strcmp(name, phaseNames[i]) != 0) continue;
+            phase = static_cast<Phase>(i);
+            lastStatus = millis();
+            liveStatus = true;
+            break;
+        }
+    } else if (line == "READY 1") {
         paired = true;
         lastReady = millis();
     } else if (state == idle && online() && line == "INFO") {
-        Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d\n",
+        Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
                       unsigned(ESP.getPsramSize()), M5.Touch.isEnabled(),
-                      M5.Mic.isEnabled(), M5.Speaker.isEnabled());
+                      M5.Mic.isEnabled(), M5.Speaker.isEnabled(), phaseNames[phase]);
         Serial.flush();
     } else if (state == idle && online() &&
                sscanf(line.c_str(), "PLAY %u %u %u", &id, &bytes, &crc) == 3 && id == 0) {
@@ -213,6 +260,10 @@ void loop() {
         }
     }
     if (state == idle) {
+        if (millis() - lastStatus > 4500) {
+            phase = rest;
+            liveStatus = false;
+        }
         if (millis() - lastHello >= 1000) {
             Serial.print("STACKCHAN 1\n");
             Serial.flush();
@@ -226,6 +277,9 @@ void loop() {
         }
         M5.Speaker.stop();
         M5.Speaker.end();
+        enter(idle);
+    } else if (state == waiting && liveStatus && millis() - lastStatus > 9000) {
+        paired = false;
         enter(idle);
     } else if (state == waiting && millis() - since > 195000) {
         fail("等待回复超时");

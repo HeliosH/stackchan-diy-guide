@@ -160,14 +160,13 @@ api_key_env="TEST_KEY"
         cfg.tts.return_value.synthesize.assert_not_called()
         cfg.asr.return_value.transcribe.assert_not_called()
 
-    @patch("bridge.serve")
-    @patch("bridge.serial.Serial")
+    @patch("bridge.connect_loop")
     @patch("bridge.Settings")
-    def test_echo_needs_no_providers(self, settings_class, port, serve):
+    def test_echo_needs_no_providers(self, settings_class, serve):
         with patch("sys.argv", ["bridge.py", "--port", "fake", "--echo"]):
             bridge.main()
         settings_class.assert_not_called()
-        self.assertEqual(serve.call_args.args[1](b"pcm"), b"pcm")
+        self.assertEqual(serve.call_args.args[1](None, 1, b"pcm"), b"pcm")
 
     def test_audio_format(self):
         buf = io.BytesIO()

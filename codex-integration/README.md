@@ -55,7 +55,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
 ### 接入其他协议
 
-在 [providers](providers/__init__.py) 中实现对应接口，并把构造函数登记到 `PROVIDERS` 的相应模块。构造参数来自 `[模块名.服务名]`，配置文件不能执行任意 Python 代码。ASR 的 `transcribe(pcm)` 返回文字，TTS 的 `synthesize(text)` 返回音频，Agent 的 `ask(text)` 返回回复，`reset()` 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 [WAV 转换函数](providers/audio.py)。新增服务的协议测试可参考 [test_providers.py](tests/test_providers.py)。
+在 [providers](providers/__init__.py) 中实现对应接口，并把构造函数登记到 `PROVIDERS` 的相应模块。构造参数来自 `[模块名.服务名]`，配置文件不能执行任意 Python 代码。ASR 的 `transcribe(pcm)` 返回文字，TTS 的 `synthesize(text)` 返回音频，Agent 的 `ask(text, *, progress=None)` 返回回复。支持工具的服务可调用 `progress("RUN")` 或 `progress("EDIT")` 上报活动。`reset()` 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 [WAV 转换函数](providers/audio.py)。新增服务的协议测试可参考 [test_providers.py](tests/test_providers.py)。
 
 ## 编译并刷写 CoreS3
 
@@ -88,7 +88,26 @@ api_key_env = "STACKCHAN_TTS_KEY"
    .venv/bin/python bridge.py --project ..
    ```
 
-   把 `--project` 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 `--port /dev/cu.usbmodemXXXX`。串口断开或板子重启后，确认串口名再重新启动桥接程序。
+   把 `--project` 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 `--port /dev/cu.usbmodemXXXX`。普通对话和 `--echo` 会等待设备接入并自动重连。刷写固件或运行独立的扬声器测试前，请先用 Ctrl+C 退出占用串口的桥接程序。
+
+## 状态表情和 USB 自动重连
+
+升级时需要同时更新 Mac 程序和 CoreS3 固件。语音对话默认启用状态联动。桌宠会在识别语音时显示提示，思考时抬眼，执行命令时转动眼珠，修改文件时眼睛变成尖括号，收到回复后眯眼笑。正常播报仍可轻点打断。完成表示 Agent 已给出回复，任务结果以回复为准。默认只读模式下，通常不会出现修改文件的表情。
+
+USB 断开后请保持 Mac 端程序运行，接回原设备即可。桥接每隔约 1.5 秒重试，优先按首次握手成功的 USB 序列号找回设备。即使系统分配了新串口名也能认回。没有序列号时只使用原串口。切换到另一块板子需要重新启动程序。Mac 端运行期间保留对话，重启程序会开始新会话。
+
+若执行中断开，后台任务可能仍会完成。桥接不会自动重复提交指令。请先检查终端里的结果，特别是允许写入时。等待回复的设备在约 9 秒未收到状态更新后回到待机。断线期间完成的回复不会在重连后自动补播。
+
+### 可选的其他 Codex 会话联动
+
+从屏幕按住说话发起的 Codex 任务无需额外设置。若希望这个仓库里其他本地 Codex 会话也能在空闲时驱动桌宠，可使用 [项目钩子模板](hooks.example.json)。模板只适用于本仓库的目录结构。先检查 [activity.py](activity.py) 和模板，确认信任代码后，在 `codex-integration/` 运行以下命令。如果已有项目钩子，请手动合并需要的事件，`cp -n` 会保留原文件。
+
+```bash
+mkdir -p ../.codex
+cp -n hooks.example.json ../.codex/hooks.json
+```
+
+在支持 [Codex Hooks](https://developers.openai.com/codex/hooks/) 的本地客户端中信任该项目并审阅钩子，CLI 可使用 `/hooks`。钩子只在本机的 `.cache/desktop-status` 写入一个状态名，不保存提示词、命令或输出。语音对话优先，空闲时每秒读取最新状态。完成和中断显示约 4 秒，其他状态最多保留 3 分钟。只显示最新会话活动，不朗读其他会话的内容。
 
 ## 日常使用
 
@@ -106,7 +125,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 | [bridge.py](bridge.py) | 默认用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
 | [tests/test_bridge.py](tests/test_bridge.py) | 用伪终端模拟录音、坏包与分块回传。运行 `.venv/bin/python -m unittest discover -s tests -v`。 |
 
-USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。
+USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。Mac 端用 `STATE 序号 状态名` 更新表情，序号 0 的状态仅在空闲时显示。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。
 
 CoreS3 的外部 PSRAM 使用四线模式。若串口输出 `opi psram: PSRAM ID read error` 或屏幕显示 `PSRAM unavailable`，检查 [platformio.ini](firmware/platformio.ini) 中的 `qio_qspi` 配置，重新构建并刷写。扬声器测试通过 `INFO` 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 `TEST DONE` 表示播放任务结束，实际声音需现场确认。
 
