@@ -15,7 +15,7 @@ enum State { idle, listening, waiting, fetching, speaking, error };
 State state = idle;
 uint32_t since, lastReady, lastHello, turn, lastFrame;
 size_t recorded, playSamples;
-bool paired, touched;
+bool paired, touched, testingSpeaker;
 String line;
 const char *problem;
 
@@ -28,6 +28,10 @@ void enter(State next) {
 }
 
 void fail(const char *msg) {
+    if (testingSpeaker) {
+        Serial.println("TEST ERROR");
+        testingSpeaker = false;
+    }
     problem = msg;
     enter(error);
 }
@@ -110,7 +114,7 @@ void recordTurn() {
     if (recorded < rate / 3) return enter(idle);
     enter(waiting);
     drawFace();
-    ++turn;
+    if (++turn == 0) ++turn;  // Turn 0 is reserved for speaker checks.
     auto data = reinterpret_cast<uint8_t *>(audio);
     size_t bytes = recorded * 2;
     uint32_t crc = esp_rom_crc32_le(0, data, bytes);
@@ -120,15 +124,18 @@ void recordTurn() {
         if (!n) return fail("录音传输失败");
         offset += n;
     }
+    Serial.flush();
 }
 
-void playReply(uint32_t bytes, uint32_t crc) {
+void playReply(unsigned id, uint32_t bytes, uint32_t crc) {
     if (bytes == 0 || bytes > capacity || bytes % 2) return fail("音频长度异常");
     auto data = reinterpret_cast<uint8_t *>(audio);
     enter(fetching);
+    drawFace();
     for (size_t offset = 0; offset < bytes;) {
-        drawFace();
-        Serial.printf("NEXT %u %u\n", turn, unsigned(offset));
+        Serial.printf("NEXT %u %u\n", id, unsigned(offset));
+        // Finish sending the request before blocking on the matching payload.
+        Serial.flush();
         size_t count = std::min(chunk, size_t(bytes - offset));
         if (Serial.readBytes(data + offset, count) != count) return fail("传输超时");
         offset += count;
@@ -149,11 +156,20 @@ void command() {
     if (line == "READY 1") {
         paired = true;
         lastReady = millis();
+    } else if (state == idle && online() && line == "INFO") {
+        Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d\n",
+                      unsigned(ESP.getPsramSize()), M5.Touch.isEnabled(),
+                      M5.Mic.isEnabled(), M5.Speaker.isEnabled());
+        Serial.flush();
+    } else if (state == idle && online() &&
+               sscanf(line.c_str(), "PLAY %u %u %u", &id, &bytes, &crc) == 3 && id == 0) {
+        testingSpeaker = true;
+        playReply(id, bytes, crc);
     } else if (state == waiting && sscanf(line.c_str(), "ERROR %u", &id) == 1 && id == turn) {
         fail("请查看电脑终端");
     } else if (state == waiting &&
                sscanf(line.c_str(), "PLAY %u %u %u", &id, &bytes, &crc) == 3 && id == turn) {
-        playReply(bytes, crc);
+        playReply(id, bytes, crc);
     }
 }
 } // namespace
@@ -173,6 +189,7 @@ void setup() {
     face.setPsram(true);
     audio = static_cast<int16_t *>(ps_malloc(capacity));
     if (!audio || !face.createSprite(320, 240)) {
+        Serial.println("PSRAM unavailable");
         M5.Display.println("PSRAM unavailable");
         while (true) delay(1000);
     }
@@ -198,10 +215,15 @@ void loop() {
     if (state == idle) {
         if (millis() - lastHello >= 1000) {
             Serial.print("STACKCHAN 1\n");
+            Serial.flush();
             lastHello = millis();
         }
         if (online() && pressed) recordTurn();
     } else if (state == speaking && (pressed || !M5.Speaker.isPlaying())) {
+        if (testingSpeaker) {
+            Serial.println(pressed ? "TEST STOP" : "TEST DONE");
+            testingSpeaker = false;
+        }
         M5.Speaker.stop();
         M5.Speaker.end();
         enter(idle);

@@ -72,7 +72,13 @@ api_key_env = "STACKCHAN_TTS_KEY"
    .venv/bin/pio run -d firmware -t upload --upload-port /dev/cu.usbmodemXXXX
    ```
 
-3. 先用原声回放测试硬件。出现 `按住说话` 后按住屏幕说话，松手应听到自己的声音。这个模式不连接 Codex。按 Ctrl+C 退出，再启动正式对话。
+3. 在其他程序没有占用串口时，可先检查扬声器。默认用 Mac 的系统语音向设备发送“你好，我是你的桌面伙伴”。屏幕上的嘴巴应随语音开合。程序会显示可用 PSRAM 字节数、触摸和音频接口的启用状态，并等待播放完成。此检查不录音，也不调用 Agent。
+
+   ```bash
+   .venv/bin/python bridge.py --speaker-test
+   ```
+
+4. 用原声回放测试麦克风。出现 `按住说话` 后按住屏幕说话，松手应听到自己的声音。这个模式不连接 Codex。按 Ctrl+C 退出，再启动正式对话。
 
    ```bash
    .venv/bin/python bridge.py --echo
@@ -101,5 +107,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 | [tests/test_bridge.py](tests/test_bridge.py) | 用伪终端模拟录音、坏包与分块回传。运行 `.venv/bin/python -m unittest discover -s tests -v`。 |
 
 USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。
+
+CoreS3 的外部 PSRAM 使用四线模式。若串口输出 `opi psram: PSRAM ID read error` 或屏幕显示 `PSRAM unavailable`，检查 [platformio.ini](firmware/platformio.ini) 中的 `qio_qspi` 配置，重新构建并刷写。扬声器测试通过 `INFO` 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 `TEST DONE` 表示播放任务结束，实际声音需现场确认。
 
 若停在 `请连接电脑并启动助手`，检查数据线、串口占用和 Mac 端进程。若出现 `请查看电脑终端`，先看终端原因，再分别用 `--self-test`、`--ask` 和 `--echo` 定位问题。硬件规格和下载模式见 [M5Stack CoreS3 官方说明](https://docs.m5stack.com/en/core/CoreS3)。

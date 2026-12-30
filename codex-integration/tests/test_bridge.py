@@ -6,7 +6,7 @@ import threading
 import unittest
 import zlib
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import serial
 
@@ -55,6 +55,22 @@ class BridgeTest(unittest.TestCase):
             device.close()
             worker.join(3)
             self.assertFalse(worker.is_alive())
+
+    def test_speaker_check_requires_completion(self):
+        for status in (b"TEST DONE", b"TEST STOP", b"TEST ERROR", b""):
+            with self.subTest(status=status):
+                device = Mock()
+                device.readline.side_effect = [
+                    b"STACKCHAN 1", b"STACKCHAN 1", b"INFO psram=8388608",
+                    b"NEXT 0 0", b"E (383) I2S: driver log", status,
+                ]
+                if status == b"TEST DONE":
+                    bridge.speaker_test(device, b"ab")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        bridge.speaker_test(device, b"ab")
+                device.write.assert_any_call(b"READY 1\nINFO\n")
+                device.write.assert_any_call(b"ab")
 
     def test_input_bounds(self):
         for n in (-1, 0, 3, 4, bridge.MAX_INPUT + 2):

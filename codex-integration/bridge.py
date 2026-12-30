@@ -36,15 +36,47 @@ def receive(port, size):
     return data
 
 
+def control_line(port):
+    # A queued idle heartbeat or an ESP-IDF log can precede a protocol response.
+    for _ in range(8):
+        line = port.readline(120).strip()
+        if line != b"STACKCHAN 1" and not line.startswith((b"E (", b"W (", b"I (")):
+            return line
+    raise ValueError("串口没有返回控制消息")
+
+
 def send_audio(port, turn, pcm):
     if not 0 < len(pcm) <= MAX_REPLY or len(pcm) % 2:
         raise ValueError("回复大小不合法")
     port.write(f"PLAY {turn} {len(pcm)} {zlib.crc32(pcm)}\n".encode())
     # Device requests one block at a time to avoid overflowing its USB RX queue.
     for offset in range(0, len(pcm), CHUNK):
-        if port.readline(80).strip() != f"NEXT {turn} {offset}".encode():
-            raise ValueError("设备未确认音频块")
+        if control_line(port) != f"NEXT {turn} {offset}".encode():
+            raise ValueError(f"设备未确认音频块，偏移 {offset}")
         port.write(pcm[offset:offset + CHUNK])
+
+
+def speaker_test(port, pcm):
+    """Exercise USB playback without recording or invoking the agent."""
+    port.reset_input_buffer()
+    for _ in range(10):
+        line = port.readline(100)
+        if not line:
+            break
+        if line.strip() == b"STACKCHAN 1":
+            port.write(b"READY 1\nINFO\n")
+            info = control_line(port)
+            if not info.startswith(b"INFO "):
+                raise RuntimeError("设备未报告硬件信息，请检查固件版本")
+            print(info.decode("ascii"), flush=True)
+            send_audio(port, 0, pcm)
+            port.timeout = len(pcm) / (2 * RATE) + 5
+            status = control_line(port)
+            if status != b"TEST DONE":
+                raise RuntimeError("设备未确认播报完成，请检查串口和扬声器")
+            print("设备已完成播放，请确认是否听到测试语音。")
+            return
+    raise RuntimeError("未收到设备握手，请检查固件和串口")
 
 
 def serve(port, respond):
@@ -101,6 +133,7 @@ def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS) -> bytes:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--speaker-test", action="store_true", help="通过 CoreS3 播放一句测试语音")
     group.add_argument("--self-test", action="store_true", help="使用选定的 TTS 和 ASR 回测")
     group.add_argument("--check-config", action="store_true", help="初始化并检查配置，不发请求")
     group.add_argument("--ask", help="无需硬件，向 Agent 提问并生成 WAV")
@@ -118,6 +151,12 @@ def main():
         settings = Settings(opts.config)
         tts = settings.tts(opts.voice)
         print(f"TTS · {settings.names['tts']}", flush=True)
+        if opts.speaker_test:
+            pcm = tts.synthesize("你好，我是你的桌面伙伴。")
+            with serial.Serial(opts.port or find_port(), 115200, timeout=5,
+                               write_timeout=5, exclusive=True) as port:
+                speaker_test(port, pcm)
+            return
         if opts.ask is None:
             asr = settings.asr()
             print(f"ASR · {settings.names['asr']}", flush=True)
