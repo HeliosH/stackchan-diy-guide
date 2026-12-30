@@ -70,6 +70,7 @@ shasum -a 256 -c stack-chan-firmware-v1.1.0.zip.sha256
 官方 K151 用网页工具选择 M5StackChan CoreS3 或专用离线目录；自制路线按 [自定义流程](DIY_FIRMWARE.md) 构建。恢复 K151 厂家出厂固件用 M5Burner。厂家 App 与社区 MOD 是两套生态，刷社区版会覆盖厂家版，普通 CoreS3 不能连接厂家 StackChan World App。
 
 - [社区 API/MOD/TTS 文档存档及导读](firmware-docs/README.md)。
+- [CoreS3 与 Codex 语音桌宠](codex-integration/README.md)通过 USB 连接 Mac，按住屏幕说话并听取中文回复。使用独立固件，无需舵机。
 - [Hermes 桥接方案](hermes-integration/README.md)：机器人、语音桥接和 Agent API 分层；先验证 Mock/语音链路再接硬件。
 - [官方产品及出厂固件](https://github.com/m5stack/StackChan)、[板级支持包](https://github.com/m5stack/StackChan-BSP)。
 - [ROBOTIS XL330 规格与通信电路](https://emanual.robotis.com/docs/en/dxl/x/xl330-m288/)。

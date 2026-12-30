@@ -1,0 +1,64 @@
+# 让 CoreS3 陪你和 Codex 对话
+
+把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。
+
+这是一个独立的 Arduino 固件。刷写会覆盖原有程序，若要保留原系统，请先备份固件和配置。本版不加载仓库里的 Moddable 模组，也不控制舵机。已有固件包和组装教程仍在[仓库首页](../README.md)。
+
+## 先在 Mac 上试一下
+
+以下命令均在 `codex-integration/` 执行。开发环境为 macOS、Python 3.12、已登录的 Codex CLI 和系统普通话语音 Tingting。确认终端能运行 `codex login status`。找不到命令时，先按 [Codex CLI 文档](https://developers.openai.com/codex/cli/)安装并登录。
+
+```bash
+./setup.sh
+.venv/bin/python bridge.py --ask '你好，用一句话介绍一下你自己'
+afplay reply.wav
+```
+
+安装脚本创建本地虚拟环境，下载并校验语音模型，最后在本机做一次合成和识别测试。看到“你好请介绍一下这个项目”或相近文字就算通过。`--ask` 会实际使用 Codex 额度，把最后一条回复保存为 `reply.wav`。只想验证本地语音，可运行 `.venv/bin/python bridge.py --self-test`。
+
+## 编译并刷写 CoreS3
+
+1. 用支持数据的 USB-C 线接上板子。运行下列命令编译并查找串口。第一次编译会下载 ESP32 工具链，需预留数 GB 空间。
+
+   ```bash
+   .venv/bin/pio run -d firmware
+   .venv/bin/python -m serial.tools.list_ports -v
+   ```
+
+2. 确认目标是 CoreS3，退出串口监视器，替换下面示例里的串口名，再刷写。如果没有串口或无法进入下载模式，长按侧面 RST 约 3 秒，绿灯亮后松开，再次查找串口。刷写完成后如未自动启动，短按 RST。
+
+   ```bash
+   .venv/bin/pio run -d firmware -t upload --upload-port /dev/cu.usbmodemXXXX
+   ```
+
+3. 先用原声回放测试硬件。出现 `按住说话` 后按住屏幕说话，松手应听到自己的声音。这个模式不连接 Codex。按 Ctrl+C 退出，再启动正式对话。
+
+   ```bash
+   .venv/bin/python bridge.py --echo
+   ```
+
+   ```bash
+   .venv/bin/python bridge.py --project ..
+   ```
+
+   把 `--project` 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 `--port /dev/cu.usbmodemXXXX`。串口断开或板子重启后，确认串口名再重新启动桥接程序。
+
+## 日常使用
+
+- **按住说话**。每段约 0.35 至 15 秒，松手或到达上限就提交。等 `按住说话` 再提下一个问题。没有持续监听或语音唤醒。
+- **轻点打断**。播报时轻点屏幕停止播放。终端保留完整回复，朗读会跳过代码块、缩短长文本，每次最多播放 45 秒。
+- **换个话题**。单独说“重新开始对话”或“开启新对话”，也可以重启桥接程序。仅续接本次启动创建的专用会话，不接管已有桌面聊天。开启新对话不会删除 Codex 的历史记录。
+- **切换语音**。用 `say -v '?'` 查看本机可用的音色，启动时追加 `--voice Tingting`。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。
+- **权限和隐私**。默认向 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 指定 `read-only`、关闭交互审批并忽略用户配置。只有确信现场说话者可信、能接受语音误识别时，才加 `--allow-edits` 切换到 `workspace-write`，这会允许 Codex 在工作区内修改文件，无逐条确认。建议仅在可恢复的测试分支使用。沙箱控制命令执行权限，不能保证项目内容保密。转写文字和 Codex 读取的项目上下文可能发往模型服务，输出也会在周围公开播放。请避免口述秘密或选用敏感目录。
+
+## 实现和排查
+
+| 组件 | 作用 |
+| --- | --- |
+| [firmware/src/main.cpp](firmware/src/main.cpp) | M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。 |
+| [bridge.py](bridge.py) | 用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
+| [tests/test_bridge.py](tests/test_bridge.py) | 用伪终端模拟录音、坏包与分块回传。运行 `.venv/bin/python -m unittest discover -s tests -v`。 |
+
+USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。
+
+若停在 `请连接电脑并启动助手`，检查数据线、串口占用和 Mac 端进程。若出现 `请查看电脑终端`，先看终端原因，再分别用 `--self-test`、`--ask` 和 `--echo` 定位问题。硬件规格和下载模式见 [M5Stack CoreS3 官方说明](https://docs.m5stack.com/en/core/CoreS3)。

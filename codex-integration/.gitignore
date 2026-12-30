@@ -1,0 +1,10 @@
+.venv/
+.pio/
+.pio-core/
+.cache/
+models/
+__pycache__/
+.DS_Store
+*.wav
+*.aiff
+*.bin

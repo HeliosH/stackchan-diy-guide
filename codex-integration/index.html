@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>让 CoreS3 陪你和 Codex 对话</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f6f8fa;color:#17202a;font:16px/1.75 system-ui,-apple-system,"PingFang SC",sans-serif}
+main{max-width:1120px;margin:32px auto;padding:32px;background:white;border:1px solid #dce3eb;border-radius:12px}
+h1,h2,h3{line-height:1.35;scroll-margin-top:20px}h1{font-size:30px}h2{margin-top:36px;border-bottom:1px solid #e4e8ee;padding-bottom:10px}
+a{color:#175ca3;overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}blockquote{border-left:4px solid #528abf;padding:8px 18px;margin:16px 0;background:#eef5fc}
+pre{overflow:auto;background:#f0f3f7;padding:16px;border-radius:8px;line-height:1.55}code{font:13px/1.55 ui-monospace,monospace}p code,li code,td code{background:#f0f3f7;padding:2px 4px}
+.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:10px;border:1px solid #d6dee8;text-align:left;vertical-align:top}th{background:#eef3f9}
+img{display:block;max-width:100%;max-height:540px;object-fit:contain;margin:18px auto}nav,footer{font-size:14px;color:#596a7c}nav{padding-bottom:16px;border-bottom:1px solid #e4e8ee}footer{margin-top:36px;border-top:1px solid #e4e8ee;padding-top:16px}
+@media(max-width:640px){main{margin:0;padding:20px;border:0;border-radius:0}h1{font-size:25px}pre{font-size:12px}}
+</style></head><body><main><nav><a href="../index.html">指南首页</a> · <a href="README.md">Markdown 源文档</a></nav><h1 id="让-cores3-陪你和-codex-对话">让 CoreS3 陪你和 Codex 对话</h1>
+<p>把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。</p>
+<p>这是一个独立的 Arduino 固件。刷写会覆盖原有程序，若要保留原系统，请先备份固件和配置。本版不加载仓库里的 Moddable 模组，也不控制舵机。已有固件包和组装教程仍在<a href="../index.html">仓库首页</a>。</p>
+<h2 id="先在-mac-上试一下">先在 Mac 上试一下</h2>
+<p>以下命令均在 <code>codex-integration/</code> 执行。开发环境为 macOS、Python 3.12、已登录的 Codex CLI 和系统普通话语音 Tingting。确认终端能运行 <code>codex login status</code>。找不到命令时，先按 <a href="https://developers.openai.com/codex/cli/">Codex CLI 文档</a>安装并登录。</p>
+<pre><code class="language-bash">./setup.sh
+.venv/bin/python bridge.py --ask &#39;你好，用一句话介绍一下你自己&#39;
+afplay reply.wav
+</code></pre>
+<p>安装脚本创建本地虚拟环境，下载并校验语音模型，最后在本机做一次合成和识别测试。看到“你好请介绍一下这个项目”或相近文字就算通过。<code>--ask</code> 会实际使用 Codex 额度，把最后一条回复保存为 <code>reply.wav</code>。只想验证本地语音，可运行 <code>.venv/bin/python bridge.py --self-test</code>。</p>
+<h2 id="编译并刷写-cores3">编译并刷写 CoreS3</h2>
+<ol>
+<li><p>用支持数据的 USB-C 线接上板子。运行下列命令编译并查找串口。第一次编译会下载 ESP32 工具链，需预留数 GB 空间。</p>
+<pre><code class="language-bash">.venv/bin/pio run -d firmware
+.venv/bin/python -m serial.tools.list_ports -v
+</code></pre>
+</li>
+<li><p>确认目标是 CoreS3，退出串口监视器，替换下面示例里的串口名，再刷写。如果没有串口或无法进入下载模式，长按侧面 RST 约 3 秒，绿灯亮后松开，再次查找串口。刷写完成后如未自动启动，短按 RST。</p>
+<pre><code class="language-bash">.venv/bin/pio run -d firmware -t upload --upload-port /dev/cu.usbmodemXXXX
+</code></pre>
+</li>
+<li><p>先用原声回放测试硬件。出现 <code>按住说话</code> 后按住屏幕说话，松手应听到自己的声音。这个模式不连接 Codex。按 Ctrl+C 退出，再启动正式对话。</p>
+<pre><code class="language-bash">.venv/bin/python bridge.py --echo
+</code></pre>
+<pre><code class="language-bash">.venv/bin/python bridge.py --project ..
+</code></pre>
+<p>把 <code>--project</code> 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 <code>--port /dev/cu.usbmodemXXXX</code>。串口断开或板子重启后，确认串口名再重新启动桥接程序。</p>
+</li>
+</ol>
+<h2 id="日常使用">日常使用</h2>
+<ul>
+<li><strong>按住说话</strong>。每段约 0.35 至 15 秒，松手或到达上限就提交。等 <code>按住说话</code> 再提下一个问题。没有持续监听或语音唤醒。</li>
+<li><strong>轻点打断</strong>。播报时轻点屏幕停止播放。终端保留完整回复，朗读会跳过代码块、缩短长文本，每次最多播放 45 秒。</li>
+<li><strong>换个话题</strong>。单独说“重新开始对话”或“开启新对话”，也可以重启桥接程序。仅续接本次启动创建的专用会话，不接管已有桌面聊天。开启新对话不会删除 Codex 的历史记录。</li>
+<li><strong>切换语音</strong>。用 <code>say -v &#39;?&#39;</code> 查看本机可用的音色，启动时追加 <code>--voice Tingting</code>。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。</li>
+<li><strong>权限和隐私</strong>。默认向 <a href="https://developers.openai.com/codex/noninteractive/">Codex CLI</a> 指定 <code>read-only</code>、关闭交互审批并忽略用户配置。只有确信现场说话者可信、能接受语音误识别时，才加 <code>--allow-edits</code> 切换到 <code>workspace-write</code>，这会允许 Codex 在工作区内修改文件，无逐条确认。建议仅在可恢复的测试分支使用。沙箱控制命令执行权限，不能保证项目内容保密。转写文字和 Codex 读取的项目上下文可能发往模型服务，输出也会在周围公开播放。请避免口述秘密或选用敏感目录。</li>
+</ul>
+<h2 id="实现和排查">实现和排查</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><a href="firmware/src/main.cpp">firmware/src/main.cpp</a></td>
+<td>M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。</td>
+</tr>
+<tr>
+<td><a href="bridge.py">bridge.py</a></td>
+<td>用 <a href="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html">Paraformer 小型中英双语模型</a> 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。</td>
+</tr>
+<tr>
+<td><a href="tests/test_bridge.py">tests/test_bridge.py</a></td>
+<td>用伪终端模拟录音、坏包与分块回传。运行 <code>.venv/bin/python -m unittest discover -s tests -v</code>。</td>
+</tr>
+</tbody></table></div>
+<p>USB 串口以 115200 打开。握手为 <code>STACKCHAN 1</code> / <code>READY 1</code>。板端发 <code>REC 序号 字节数 CRC32</code> 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 <code>PLAY 序号 字节数 CRC32</code> 应答，板端用 <code>NEXT 序号 字节偏移</code> 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。</p>
+<p>若停在 <code>请连接电脑并启动助手</code>，检查数据线、串口占用和 Mac 端进程。若出现 <code>请查看电脑终端</code>，先看终端原因，再分别用 <code>--self-test</code>、<code>--ask</code> 和 <code>--echo</code> 定位问题。硬件规格和下载模式见 <a href="https://docs.m5stack.com/en/core/CoreS3">M5Stack CoreS3 官方说明</a>。</p>
+<footer>由 Markdown 自动生成。PDF 保持历史版本，接线与固件以本页面为准。自制路线尚需实物验收。</footer></main></body></html>
