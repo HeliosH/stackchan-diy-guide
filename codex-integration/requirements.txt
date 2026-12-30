@@ -2,3 +2,4 @@ numpy==2.6.0
 pyserial==3.5
 sherpa-onnx==2.0.4
 platformio==6.2.0
+requests>=2.32,<3

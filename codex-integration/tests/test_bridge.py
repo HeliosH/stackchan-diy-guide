@@ -11,6 +11,7 @@ from unittest.mock import patch
 import serial
 
 import bridge
+from providers.local import Codex
 
 
 class BridgeTest(unittest.TestCase):
@@ -69,7 +70,8 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(result, "你好 手册 代码请看终端。")
         self.assertLess(len(bridge.spoken("长" * 500)), 145)
 
-    def test_explicit_thread_resume(self):
+    @patch("shutil.which", return_value="/fake/codex")
+    def test_explicit_thread_resume(self, _which):
         thread = "11111111-2222-3333-4444-555555555555"
         calls = []
 
@@ -82,9 +84,11 @@ class BridgeTest(unittest.TestCase):
                 '{"type":"thread.started","thread_id":"' + thread + '"}\n', "")
 
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", cli):
-            chat = bridge.Conversation(Path(tmp))
+            chat = Codex(Path(tmp))
             for _ in range(2):
                 self.assertEqual(chat.ask("--dangerously"), "回答")
+            chat.reset()
+            self.assertIsNone(chat.thread)
         self.assertIn("read-only", calls[0])
         self.assertNotIn("resume", calls[0])
         self.assertEqual(calls[1][-3:], ["resume", thread, "-"])

@@ -16,6 +16,47 @@ afplay reply.wav
 
 安装脚本创建本地虚拟环境，下载并校验语音模型，最后在本机做一次合成和识别测试。看到“你好请介绍一下这个项目”或相近文字就算通过。`--ask` 会实际使用 Codex 额度，把最后一条回复保存为 `reply.wav`。只想验证本地语音，可运行 `.venv/bin/python bridge.py --self-test`。
 
+## 用配置切换语音和对话服务
+
+不传 `--config` 时，和原来一样在 Mac 上运行 Paraformer、系统语音 Tingting 和已登录的 Codex CLI。只有 Codex 推理需要联网。配置由 Mac 读取，修改后重启桥接程序即可，CoreS3 的 USB 协议和固件不变。
+
+```bash
+cp -n config.example.toml config.toml
+.venv/bin/python bridge.py --config config.toml --check-config
+.venv/bin/python bridge.py --config config.toml
+```
+
+[配置模板](config.example.toml)预留了三个独立服务的参数。仅加载通过 `--config` 指定的文件，缺省模块使用默认值。比如只换声音，可以用下面的内容作为完整的 `config.toml`。将地址、模型名和音色改成服务商实际提供的值。
+
+```toml
+[tts]
+provider = "compatible"
+
+[tts.compatible]
+base_url = "https://speech.example.com/v1"
+model = "your-tts-model"
+voice = "your-voice"
+api_key_env = "STACKCHAN_TTS_KEY"
+```
+
+密钥放在启动程序的环境变量 `STACKCHAN_TTS_KEY` 中，配置文件只写变量名。使用不需要鉴权的本机服务时，删除这一行。远程地址要求 HTTPS，只有 `localhost`、`127.0.0.1` 和 `[::1]` 可用 HTTP。只使用可信配置，确认服务地址后再启动。Git 忽略 `config.toml` 和 `*.local.toml`。要切回默认声音，把 `[tts]` 下的 `provider` 改回 `"say"`，可以保留原服务参数。
+
+| 配置段 | 默认 provider | 切到 `"compatible"` 后发送的内容 | 接口要求 |
+| --- | --- | --- | --- |
+| `[asr]` | `paraformer` | 按住屏幕录下的 WAV | [转写](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)使用 `/audio/transcriptions`，接收 multipart 文件并返回 JSON 字段 `text` |
+| `[tts]` | `say` | 整理后要朗读的文字 | [语音合成](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)使用 `/audio/speech`，必须支持 `response_format="wav"` 和 PCM16 WAV |
+| `[agent]` | `codex` | 当前文字和最近 6 轮对话 | [聊天](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)使用非流式 `/chat/completions`，返回 `choices[0].message.content` 文本 |
+
+`base_url` 填接口前缀（通常含 `/v1`），程序自动追加表中的路径。三个模块可以使用不同的服务商。兼容聊天模式只收发文字，不会读取项目或执行命令，请去掉 `--project` 和 `--allow-edits`。如需让桌宠读代码或改项目，保留 `agent.provider = "codex"`。切换到外部服务可能产生独立费用，出错时程序不会自行改用其他服务。
+
+- `--check-config` 检查选中模块的参数、环境变量和本地依赖，不发起服务请求，也不验证线上模型是否可用。
+- `--self-test` 只测试选中的 TTS 和 ASR。`--ask` 只调用选中的 Agent 和 TTS。选了外部服务时，这两种测试会实际调用对应接口。`--echo` 跳过所有服务。
+- `--voice` 优先于配置中的 `voice`。默认音色可在 `[tts.say]` 中调整。说“开启新对话”会清空桥接程序中的上下文，不会删除服务端记录。
+
+### 接入其他协议
+
+在 [providers](providers/__init__.py) 中实现对应接口，并把构造函数登记到 `PROVIDERS` 的相应模块。构造参数来自 `[模块名.服务名]`，配置文件不能执行任意 Python 代码。ASR 的 `transcribe(pcm)` 返回文字，TTS 的 `synthesize(text)` 返回音频，Agent 的 `ask(text)` 返回回复，`reset()` 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 [WAV 转换函数](providers/audio.py)。新增服务的协议测试可参考 [test_providers.py](tests/test_providers.py)。
+
 ## 编译并刷写 CoreS3
 
 1. 用支持数据的 USB-C 线接上板子。运行下列命令编译并查找串口。第一次编译会下载 ESP32 工具链，需预留数 GB 空间。
@@ -48,7 +89,7 @@ afplay reply.wav
 - **按住说话**。每段约 0.35 至 15 秒，松手或到达上限就提交。等 `按住说话` 再提下一个问题。没有持续监听或语音唤醒。
 - **轻点打断**。播报时轻点屏幕停止播放。终端保留完整回复，朗读会跳过代码块、缩短长文本，每次最多播放 45 秒。
 - **换个话题**。单独说“重新开始对话”或“开启新对话”，也可以重启桥接程序。仅续接本次启动创建的专用会话，不接管已有桌面聊天。开启新对话不会删除 Codex 的历史记录。
-- **切换语音**。用 `say -v '?'` 查看本机可用的音色，启动时追加 `--voice Tingting`。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。
+- **切换语音**。用 `say -v '?'` 查看本机可用的音色，使用系统语音时可在启动命令中追加 `--voice Tingting`。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。
 - **权限和隐私**。默认向 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 指定 `read-only`、关闭交互审批并忽略用户配置。只有确信现场说话者可信、能接受语音误识别时，才加 `--allow-edits` 切换到 `workspace-write`，这会允许 Codex 在工作区内修改文件，无逐条确认。建议仅在可恢复的测试分支使用。沙箱控制命令执行权限，不能保证项目内容保密。转写文字和 Codex 读取的项目上下文可能发往模型服务，输出也会在周围公开播放。请避免口述秘密或选用敏感目录。
 
 ## 实现和排查
@@ -56,7 +97,7 @@ afplay reply.wav
 | 组件 | 作用 |
 | --- | --- |
 | [firmware/src/main.cpp](firmware/src/main.cpp) | M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。 |
-| [bridge.py](bridge.py) | 用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
+| [bridge.py](bridge.py) | 默认用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
 | [tests/test_bridge.py](tests/test_bridge.py) | 用伪终端模拟录音、坏包与分块回传。运行 `.venv/bin/python -m unittest discover -s tests -v`。 |
 
 USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。

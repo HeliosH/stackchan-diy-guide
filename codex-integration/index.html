@@ -18,6 +18,59 @@ img{display:block;max-width:100%;max-height:540px;object-fit:contain;margin:18px
 afplay reply.wav
 </code></pre>
 <p>安装脚本创建本地虚拟环境，下载并校验语音模型，最后在本机做一次合成和识别测试。看到“你好请介绍一下这个项目”或相近文字就算通过。<code>--ask</code> 会实际使用 Codex 额度，把最后一条回复保存为 <code>reply.wav</code>。只想验证本地语音，可运行 <code>.venv/bin/python bridge.py --self-test</code>。</p>
+<h2 id="用配置切换语音和对话服务">用配置切换语音和对话服务</h2>
+<p>不传 <code>--config</code> 时，和原来一样在 Mac 上运行 Paraformer、系统语音 Tingting 和已登录的 Codex CLI。只有 Codex 推理需要联网。配置由 Mac 读取，修改后重启桥接程序即可，CoreS3 的 USB 协议和固件不变。</p>
+<pre><code class="language-bash">cp -n config.example.toml config.toml
+.venv/bin/python bridge.py --config config.toml --check-config
+.venv/bin/python bridge.py --config config.toml
+</code></pre>
+<p><a href="config.example.toml">配置模板</a>预留了三个独立服务的参数。仅加载通过 <code>--config</code> 指定的文件，缺省模块使用默认值。比如只换声音，可以用下面的内容作为完整的 <code>config.toml</code>。将地址、模型名和音色改成服务商实际提供的值。</p>
+<pre><code class="language-toml">[tts]
+provider = &quot;compatible&quot;
+
+[tts.compatible]
+base_url = &quot;https://speech.example.com/v1&quot;
+model = &quot;your-tts-model&quot;
+voice = &quot;your-voice&quot;
+api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
+</code></pre>
+<p>密钥放在启动程序的环境变量 <code>STACKCHAN_TTS_KEY</code> 中，配置文件只写变量名。使用不需要鉴权的本机服务时，删除这一行。远程地址要求 HTTPS，只有 <code>localhost</code>、<code>127.0.0.1</code> 和 <code>[::1]</code> 可用 HTTP。只使用可信配置，确认服务地址后再启动。Git 忽略 <code>config.toml</code> 和 <code>*.local.toml</code>。要切回默认声音，把 <code>[tts]</code> 下的 <code>provider</code> 改回 <code>&quot;say&quot;</code>，可以保留原服务参数。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>配置段</th>
+<th>默认 provider</th>
+<th>切到 <code>&quot;compatible&quot;</code> 后发送的内容</th>
+<th>接口要求</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>[asr]</code></td>
+<td><code>paraformer</code></td>
+<td>按住屏幕录下的 WAV</td>
+<td><a href="https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create">转写</a>使用 <code>/audio/transcriptions</code>，接收 multipart 文件并返回 JSON 字段 <code>text</code></td>
+</tr>
+<tr>
+<td><code>[tts]</code></td>
+<td><code>say</code></td>
+<td>整理后要朗读的文字</td>
+<td><a href="https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create">语音合成</a>使用 <code>/audio/speech</code>，必须支持 <code>response_format=&quot;wav&quot;</code> 和 PCM16 WAV</td>
+</tr>
+<tr>
+<td><code>[agent]</code></td>
+<td><code>codex</code></td>
+<td>当前文字和最近 6 轮对话</td>
+<td><a href="https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create">聊天</a>使用非流式 <code>/chat/completions</code>，返回 <code>choices[0].message.content</code> 文本</td>
+</tr>
+</tbody></table></div>
+<p><code>base_url</code> 填接口前缀（通常含 <code>/v1</code>），程序自动追加表中的路径。三个模块可以使用不同的服务商。兼容聊天模式只收发文字，不会读取项目或执行命令，请去掉 <code>--project</code> 和 <code>--allow-edits</code>。如需让桌宠读代码或改项目，保留 <code>agent.provider = &quot;codex&quot;</code>。切换到外部服务可能产生独立费用，出错时程序不会自行改用其他服务。</p>
+<ul>
+<li><code>--check-config</code> 检查选中模块的参数、环境变量和本地依赖，不发起服务请求，也不验证线上模型是否可用。</li>
+<li><code>--self-test</code> 只测试选中的 TTS 和 ASR。<code>--ask</code> 只调用选中的 Agent 和 TTS。选了外部服务时，这两种测试会实际调用对应接口。<code>--echo</code> 跳过所有服务。</li>
+<li><code>--voice</code> 优先于配置中的 <code>voice</code>。默认音色可在 <code>[tts.say]</code> 中调整。说“开启新对话”会清空桥接程序中的上下文，不会删除服务端记录。</li>
+</ul>
+<h3 id="接入其他协议">接入其他协议</h3>
+<p>在 <a href="providers/__init__.py">providers</a> 中实现对应接口，并把构造函数登记到 <code>PROVIDERS</code> 的相应模块。构造参数来自 <code>[模块名.服务名]</code>，配置文件不能执行任意 Python 代码。ASR 的 <code>transcribe(pcm)</code> 返回文字，TTS 的 <code>synthesize(text)</code> 返回音频，Agent 的 <code>ask(text)</code> 返回回复，<code>reset()</code> 开启新会话。音频统一使用 16 kHz 单声道小端 PCM16 字节串，可复用 <a href="providers/audio.py">WAV 转换函数</a>。新增服务的协议测试可参考 <a href="tests/test_providers.py">test_providers.py</a>。</p>
 <h2 id="编译并刷写-cores3">编译并刷写 CoreS3</h2>
 <ol>
 <li><p>用支持数据的 USB-C 线接上板子。运行下列命令编译并查找串口。第一次编译会下载 ESP32 工具链，需预留数 GB 空间。</p>
@@ -42,7 +95,7 @@ afplay reply.wav
 <li><strong>按住说话</strong>。每段约 0.35 至 15 秒，松手或到达上限就提交。等 <code>按住说话</code> 再提下一个问题。没有持续监听或语音唤醒。</li>
 <li><strong>轻点打断</strong>。播报时轻点屏幕停止播放。终端保留完整回复，朗读会跳过代码块、缩短长文本，每次最多播放 45 秒。</li>
 <li><strong>换个话题</strong>。单独说“重新开始对话”或“开启新对话”，也可以重启桥接程序。仅续接本次启动创建的专用会话，不接管已有桌面聊天。开启新对话不会删除 Codex 的历史记录。</li>
-<li><strong>切换语音</strong>。用 <code>say -v &#39;?&#39;</code> 查看本机可用的音色，启动时追加 <code>--voice Tingting</code>。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。</li>
+<li><strong>切换语音</strong>。用 <code>say -v &#39;?&#39;</code> 查看本机可用的音色，使用系统语音时可在启动命令中追加 <code>--voice Tingting</code>。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。</li>
 <li><strong>权限和隐私</strong>。默认向 <a href="https://developers.openai.com/codex/noninteractive/">Codex CLI</a> 指定 <code>read-only</code>、关闭交互审批并忽略用户配置。只有确信现场说话者可信、能接受语音误识别时，才加 <code>--allow-edits</code> 切换到 <code>workspace-write</code>，这会允许 Codex 在工作区内修改文件，无逐条确认。建议仅在可恢复的测试分支使用。沙箱控制命令执行权限，不能保证项目内容保密。转写文字和 Codex 读取的项目上下文可能发往模型服务，输出也会在周围公开播放。请避免口述秘密或选用敏感目录。</li>
 </ul>
 <h2 id="实现和排查">实现和排查</h2>
@@ -59,7 +112,7 @@ afplay reply.wav
 </tr>
 <tr>
 <td><a href="bridge.py">bridge.py</a></td>
-<td>用 <a href="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html">Paraformer 小型中英双语模型</a> 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。</td>
+<td>默认用 <a href="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html">Paraformer 小型中英双语模型</a> 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。</td>
 </tr>
 <tr>
 <td><a href="tests/test_bridge.py">tests/test_bridge.py</a></td>

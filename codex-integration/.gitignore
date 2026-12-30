@@ -8,3 +8,5 @@ __pycache__/
 *.wav
 *.aiff
 *.bin
+config.toml
+*.local.toml
