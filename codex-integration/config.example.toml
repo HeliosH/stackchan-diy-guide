@@ -29,3 +29,10 @@ provider = "codex"
 base_url = "http://127.0.0.1:8002/v1"
 model = "your-chat-model"
 api_key_env = "STACKCHAN_AGENT_KEY"
+
+# 仅明确的口令写入 Mac。主动问候还需 --alerts 和设备相机。
+[companion]
+enabled = false
+quiet_start = 22
+quiet_end = 8
+cooldown_minutes = 30

@@ -1,4 +1,5 @@
 """Read only recent Codex turn metadata and the local permission hook signal."""
+from datetime import datetime
 import os
 from pathlib import Path
 import sqlite3
@@ -15,6 +16,10 @@ MESSAGES = {
     "HELLO": "嗨，见到你真开心。",
 }
 TTL = {"APPROVE": 12, "FAIL": 120, "DONE": 120, "HELLO": 4}
+
+
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
 def recent_turns(home, since):
@@ -38,11 +43,18 @@ def recent_turns(home, since):
 
 
 class Alerts:
-    def __init__(self, tts, home=None, marker=MARKER):
-        self.home = home or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    def __init__(self, tts, home=None, marker=MARKER, *, companion=None, executor=None):
+        self.companion = companion
+        self.executor = executor
+        self.tts = tts
+        self.generation = None
+        self.pending = {}
+        self.home = home or codex_home()
         self.marker = marker
         self.audio = {}
         for kind, message in MESSAGES.items():
+            if companion and kind == "HELLO":
+                continue
             try:
                 clip = tts.synthesize(message)
                 if not 0 < len(clip) <= 16 * RATE or len(clip) % 2:
@@ -54,15 +66,30 @@ class Alerts:
         self.reset()
 
     def reset(self):
-        # Baseline at each USB connection, including a service restart.
+        # Baseline at each connection, including a service restart.
+        self.cancel_welcome()
         self.started = time.time()
         self.seen = set()
-        self.pending = {}
+        self.pending.clear()
         self.last_approval = self.started
         self.poll(initial=True)
 
     def poll(self, initial=False):
         now = time.time()
+        if self.generation:
+            future, stamp, update = self.generation
+            if not 0 <= now - stamp <= TTL["HELLO"]:
+                self.cancel_welcome()
+            elif future.done():
+                self.generation = None
+                try:
+                    clip = future.result()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    clip = None
+                if clip and 0 < len(clip) <= 16 * RATE and not len(clip) % 2:
+                    self.audio["HELLO"] = clip
+                    self.briefing = update
+                    self.pending["HELLO"] = stamp
         try:
             stamp = self.marker.stat().st_mtime
             if self.last_approval < stamp <= now:
@@ -97,7 +124,27 @@ class Alerts:
     def take(self, kind):
         stamp = self.pending.pop(kind, None)
         if stamp is not None and time.time() - stamp <= TTL[kind]:
+            if kind == "HELLO" and self.companion:
+                self.companion.last_greeting = time.monotonic()
+                if self.briefing:
+                    self.companion.briefed = self.briefing
             return self.audio[kind]
 
+    def cancel_welcome(self):
+        if self.generation:
+            self.generation[0].cancel()
+            self.generation = None
+        self.briefing = None
+        self.pending.pop("HELLO", None)
+
     def welcome(self):
-        self.pending["HELLO"] = time.time()
+        if not self.companion:
+            self.pending["HELLO"] = time.time()
+            return
+        if self.generation or "HELLO" in self.pending:
+            return
+        greeting = self.companion.greeting(datetime.now(), time.monotonic())
+        if greeting:
+            # Keep draining the microphone during local speech synthesis.
+            phrase, update = greeting
+            self.generation = self.executor.submit(self.tts.synthesize, phrase), time.time(), update

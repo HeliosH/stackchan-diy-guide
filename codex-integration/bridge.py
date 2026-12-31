@@ -16,7 +16,9 @@ from serial.tools import list_ports
 
 from activity import desktop_phase
 from alerts import Alerts
+from companion import Companion
 from providers import ASR, TTS, Agent, Settings
+from providers.local import MacSay
 from providers.audio import MAX_INPUT, MAX_REPLY, RATE, encode_wav
 from wake import FRAME_BYTES, WakeWord
 from wireless import PAIR, Listener, NetworkPort, server_context, validate_pair
@@ -290,6 +292,8 @@ def serve(port, respond, on_connected=lambda: None, wake=None, wireless=None):
             except ValueError as exc:
                 raise serial.SerialException("监听传输中断") from exc
             if connected and wake and zlib.crc32(pcm) == crc and wake.feed(seq, pcm):
+                if alerts:
+                    alerts.cancel_welcome()
                 pending_cue = seq if session and session.cue else None
                 suffix = " CUE" if pending_cue is not None else ""
                 port.write(f"LISTEN {seq}{suffix}\n".encode())
@@ -312,6 +316,8 @@ def serve(port, respond, on_connected=lambda: None, wake=None, wireless=None):
         following = False
         offered = None
         pending_cue = None
+        if alerts:
+            alerts.cancel_welcome()
         if wake:
             wake.reset()
         try:
@@ -353,13 +359,23 @@ def answer(text: str, agent: Agent, tts: TTS, progress=None, *, background=False
     return tts.synthesize(spoken(reply))
 
 
-def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS, progress=None, *, background=False) -> bytes:
+def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS, progress=None, *,
+               background=False, companion=None, local_tts=None) -> bytes:
     text = asr.transcribe(pcm).strip()
     if text.rstrip("。！？!?.") in ("重新开始对话", "开启新对话"):
         agent.reset()
+        if companion:
+            companion.clear_until = None
         return tts.synthesize("好的，我们重新聊。")
     if not text:
         return tts.synthesize("没听清，请再说一遍。")
+    if companion:
+        reply = companion.local(text, agent)
+        if reply is not None:
+            if progress:
+                progress("DONE")
+            return (local_tts or tts).synthesize(reply)
+        text = companion.prompt(text)
     return answer(text, agent, tts, progress, background=background)
 
 
@@ -435,6 +451,18 @@ def main():
             return
         agent = settings.agent(opts.project, opts.allow_edits)
         print(f"Agent · {settings.names['agent']}", flush=True)
+        companion = None
+        local_tts = None
+        if opts.ask is None and (settings.companion.enabled or opts.alerts):
+            local_tts = tts if isinstance(tts, MacSay) else MacSay()
+        if settings.companion.enabled and opts.ask is None:
+            if opts.allow_edits:
+                parser.error("长期记忆只支持只读模式")
+            try:
+                companion = Companion(settings.companion)
+            except (ValueError, OSError) as exc:
+                raise RuntimeError("无法读取本机记忆，原文件已保留，请检查 companion.json") from exc
+            print("本机长期记忆已启用" + ("，按时段主动问候" if opts.alerts else ""), flush=True)
         if opts.check_config:
             open_listener()
             print("配置检查通过，尚未连接服务。")
@@ -445,7 +473,8 @@ def main():
             return
 
         def respond(pcm, progress):
-            return voice_turn(pcm, asr, agent, tts, progress, background=opts.background)
+            return voice_turn(pcm, asr, agent, tts, progress, background=opts.background,
+                              companion=companion, local_tts=local_tts)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         cue = b""
@@ -456,8 +485,7 @@ def main():
                 print("提示音生成失败，保留屏幕唤醒提示", flush=True)
         alerts = None
         if opts.alerts:
-            from providers.local import MacSay
-            alerts = Alerts(tts if isinstance(tts, MacSay) else MacSay())
+            alerts = Alerts(local_tts, companion=companion, executor=executor)
         session = VoiceSession(executor, respond, cue=cue, follow=not opts.no_follow_up,
                                alerts=alerts)
         # Don't start accepting TLS before loading models and preparing speech:

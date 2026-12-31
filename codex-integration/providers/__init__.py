@@ -31,6 +31,11 @@ class Settings:
     """Load only an explicitly chosen file. Never import code named by TOML."""
     def __init__(self, path: Path | None = None):
         config = {} if path is None else tomllib.loads(path.read_text(encoding="utf-8"))
+        from companion import Options
+        try:
+            self.companion = Options(**config.pop("companion", {}))
+        except TypeError as exc:
+            raise ValueError("请检查 [companion] 的参数") from exc
         unknown = config.keys() - PROVIDERS.keys()
         if unknown:
             raise ValueError(f"未知配置段：{', '.join(sorted(unknown))}")
