@@ -136,6 +136,29 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
 要改启动参数，重新执行安装命令即可。若只想按住说话，去掉安装命令中的 `--wake`。后台桥接日志 `.cache/service.log` 记录连接、唤醒和传输状态，隐藏提问和回复内容。Codex 自身仍会保留会话记录。若启动失败，用 `stop` 暂停服务后在前台运行相同配置查看错误详情。
 
+## Codex 主动语音提醒
+
+在新版固件上启动桥接时加上 `--alerts`。下面的命令会保留唤醒，使用当前仓库作为项目目录。自定义配置请同时传入 `--config config.toml`。
+
+```bash
+.venv/bin/python autostart.py install --wake --alerts --project ..
+.venv/bin/python approval_hook.py install
+```
+
+| 触发条件 | 小墙的反应 |
+| --- | --- |
+| 本机交互式 Codex 主会话的一轮任务标记为 completed | 笑脸，播报任务完成 |
+| 整轮状态为 failed | 闭眼，提醒查看电脑上的失败提示 |
+| 收到 PermissionRequest 钩子信号 | 眼睛变成感叹号，提醒到电脑审批 |
+
+**先审阅审批钩子。** 安装程序在当前用户的 `~/.codex/hooks.json` 中追加一条 [PermissionRequest 命令钩子](https://developers.openai.com/codex/hooks/)，保留已有配置。设置了 `CODEX_HOME` 时使用对应目录。请在 Mac 新开的 Codex CLI 会话中输入 `/hooks`，核对并信任 `/usr/bin/touch …/codex-integration/.cache/approval-request`。若当前客户端未重新加载，重新打开会话。钩子只更新一个空文件的时间，不读取输入、不返回审批决定。审批仍在电脑上完成。未受信任的钩子不会运行，也不会影响完成和失败提醒。仅在客户端发出这个事件时提醒，其他审批机制或自动审查未必触发。提醒不能判定你是否已经点击了审批。
+
+**任务范围。** 登录项用当前账户的默认 Codex 数据目录，监测本机各项目的桌面及交互式 CLI 主会话。完成、失败采用只读 SQLite 适配器，读取 `thread_history_1.sqlite` 和 `state_5.sqlite` 的任务标识、状态、时间与来源等字段，跳过对话正文、命令、工具结果和错误详情。该结构是 Codex 内部实现，版本改变时可能需要更新 [alerts.py](alerts.py)。若无法读取，桥接会记录提示，语音对话仍可用。完成表示一轮结束，不保证测试通过。中断、子代理和单次命令出错不会单独播报。小墙自己发起的语音任务通过原对话回复，Agent 执行失败时播放简短失败提示。
+
+**播报方式。** Mac 启动时用本地系统音色合成三句固定提示，保存在内存中。只在空闲时播放，轻点可打断，播完不开启追问。关闭唤醒不影响主动提醒。审批优先，其次是失败和完成。同类待播事件合并，审批超过 12 秒、任务结果超过 120 秒不再补播。启动和重连时跳过已有记录。可用 `.venv/bin/python autostart.py status` 查看最近状态，`NOTICE END` 表示设备已完成播放。
+
+要关闭提醒，重新执行原登录项安装命令并去掉 `--alerts`。运行 `.venv/bin/python approval_hook.py uninstall` 可移除本目录对应的审批钩子。前台也可以使用 `.venv/bin/python bridge.py --project .. --wake --alerts`，先停掉占用串口的后台服务。
+
 ## 状态表情和 USB 自动重连
 
 升级时需要同时更新 Mac 程序和 CoreS3 固件。语音对话默认启用状态联动。桌宠会在识别语音时显示提示，思考时抬眼，执行命令时转动眼珠，修改文件时眼睛变成尖括号，收到回复后眯眼笑。正常播报仍可轻点打断。完成表示 Agent 已给出回复，任务结果以回复为准。默认只读模式下，通常不会出现修改文件的表情。
@@ -153,7 +176,7 @@ mkdir -p ../.codex
 cp -n hooks.example.json ../.codex/hooks.json
 ```
 
-在支持 [Codex Hooks](https://developers.openai.com/codex/hooks/) 的本地客户端中信任该项目并审阅钩子，CLI 可使用 `/hooks`。钩子只在本机的 `.cache/desktop-status` 写入一个状态名，不保存提示词、命令或输出。语音对话优先，空闲时每秒读取最新状态。完成和中断显示约 4 秒，其他状态最多保留 3 分钟。只显示最新会话活动，不朗读其他会话的内容。
+在支持 [Codex Hooks](https://developers.openai.com/codex/hooks/) 的本地客户端中信任该项目并审阅钩子，CLI 可使用 `/hooks`。钩子只在本机的 `.cache/desktop-status` 写入一个状态名，不保存提示词、命令或输出。语音对话优先，空闲时每秒读取最新状态。完成和中断显示约 4 秒，其他状态最多保留 3 分钟。表情只显示最新会话活动。主动语音提醒单独通过 `--alerts` 开启，不朗读会话正文。
 
 ## 日常使用
 

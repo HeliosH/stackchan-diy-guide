@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from bridge import ROOT, port_candidates, select_port
 from providers import Settings
@@ -42,6 +43,18 @@ def loaded():
                           stderr=subprocess.DEVNULL).returncode == 0
 
 
+def bootstrap():
+    # bootout can return while the old process is still releasing the label.
+    for attempt in range(5):
+        result = subprocess.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)],
+                                stderr=subprocess.PIPE, text=True)
+        if result.returncode == 0:
+            return
+        if "Bootstrap failed: 5:" not in result.stderr or attempt == 4:
+            raise RuntimeError(result.stderr.strip() or "无法启动登录项")
+        time.sleep(0.5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["install", "start", "stop", "status", "uninstall"])
@@ -50,6 +63,7 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--wake", action="store_true")
     parser.add_argument("--no-follow-up", action="store_true")
+    parser.add_argument("--alerts", action="store_true")
     opts = parser.parse_args()
     if sys.platform != "darwin" or os.getuid() == 0:
         parser.error("请在 Mac 登录账户中运行，不要使用 sudo")
@@ -74,6 +88,8 @@ def main():
         job = definition(device.serial_number, opts.config, opts.project, opts.wake)
         if opts.no_follow_up:
             job["ProgramArguments"].append("--no-follow-up")
+        if opts.alerts:
+            job["ProgramArguments"].append("--alerts")
         subprocess.run(job["ProgramArguments"] + ["--check-config"], check=True)
         PLIST.parent.mkdir(exist_ok=True, parents=True)
         LOG.parent.mkdir(exist_ok=True, parents=True, mode=0o700)
@@ -86,7 +102,7 @@ def main():
     if opts.action == "uninstall":
         PLIST.unlink()
     elif opts.action in ("install", "start") and not active:
-        subprocess.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
+        bootstrap()
     print(opts.action, LABEL)
 
 

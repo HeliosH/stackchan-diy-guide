@@ -32,6 +32,10 @@ bool paired, touched, testingSpeaker;
 Preferences prefs;
 bool wakeEnabled, muted, streaming, handsFree, triggered;
 bool greeting, followAfterReply, requestCue;
+enum Notice { none, completed, failed, approval };
+Notice notice, offered;
+const char *const noticeNames[] = {"", "DONE", "FAIL", "APPROVE"};
+const char *const noticeLabels[] = {"", "任务完成", "任务执行失败", "请在电脑上审批"};
 unsigned triggerId;
 unsigned sequence, head, sentFrames;
 float noise = 30;
@@ -69,6 +73,7 @@ void enter(State next) {
 
 void fail(const char *msg) {
     stopStream();
+    notice = none;
     greeting = followAfterReply = false;
     if (testingSpeaker) {
         Serial.println("TEST ERROR");
@@ -117,6 +122,8 @@ void drawFace() {
     if (now - smileAt > 1800) smiling = false;
     Phase visible = state == waiting ? phase : rest;
     if (state == idle && online()) visible = smiling ? done : phase;
+    if (notice == completed) visible = done;
+    if (notice == failed) visible = stopped;
     const bool busy = visible == running || visible == editing;
     const bool resting = state == idle && visible == rest;
     const auto mood = resting ? companion.mood(now) : pet::calm;
@@ -148,7 +155,10 @@ void drawFace() {
     for (int side : {-1, 1}) {
         const int x = 160 + side * 66 + look;
         face.fillRoundRect(x - 15, y + 29, 30, 7, 3, mood == pet::happy ? coral : 0xB30C);
-        if (asleep || yawn > .25f) {
+        if (notice == approval) {
+            face.fillRoundRect(x-5, y-23, 10, 29, 5, 0xFE68);
+            face.fillCircle(x, y+18, 6, 0xFE68);
+        } else if (asleep || yawn > .25f) {
             for (int i = -16; i <= 16; ++i)
                 face.fillCircle(x+i, y+5-i*i/42, 2, milk);
         } else if (angry) {
@@ -210,6 +220,7 @@ void drawFace() {
         face.fillRoundRect(50, 177, 220, 4, 2, 0x31CA);
         face.fillRect(50, 177, recorded * 220 / recordLimit, 4, mint);
     } else if (state == waiting) label = phaseLabels[visible];
+    else if (notice != none) label = noticeLabels[notice];
     else if (state == prompting || greeting) label = "我在";
     else if (state == fetching) label = "准备回答";
     else if (state == speaking) label = "轻点停止播报";
@@ -394,10 +405,14 @@ void command() {
         triggered = true;
         requestCue = strcmp(name, "CUE") == 0;
         triggerId = id;
+    } else if (state == idle && online() && sscanf(line.c_str(), "NOTICE %9s", name) == 1) {
+        for (Notice kind : {completed, failed, approval}) {
+            if (strcmp(name, noticeNames[kind]) == 0) offered = kind;
+        }
     } else if (state == prompting &&
                sscanf(line.c_str(), "PLAY %u %u %u", &id, &bytes, &crc) == 3 && id == 0) {
-        if (bytes > 4 * rate) return fail("提示音过长");
-        greeting = true;
+        if (bytes > (notice == none ? 4u : 16u) * rate) return fail("提示音过长");
+        greeting = notice == none;
         playReply(id, bytes, crc);
     } else if (state == idle && online() && line == "INFO") {
         Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
@@ -487,6 +502,12 @@ void loop() {
                 Serial.printf("CUE %u\n", triggerId);
                 Serial.flush();
             } else recordTurn(true);
+        } else if (offered != none && !down && online()) {
+            stopStream();
+            notice = offered;
+            enter(prompting);
+            Serial.printf("NOTICE %s\n", noticeNames[notice]);
+            Serial.flush();
         }
         if (state == idle && canWake()) streamWake();
         else stopStream();
@@ -497,12 +518,18 @@ void loop() {
         }
         M5.Speaker.stop();
         M5.Speaker.end();
+        if (notice != none) {
+            Serial.println(pressed ? "NOTICE STOP" : "NOTICE END");
+            Serial.flush();
+            notice = none;
+        }
         const bool listen = !pressed && (greeting || followAfterReply);
         const bool follow = followAfterReply;
         greeting = followAfterReply = false;
         if (listen) recordTurn(true, follow);
         else enter(idle);
     } else if (state == prompting && millis() - since > 3000) {
+        notice = none;
         enter(idle);
     } else if (state == waiting && liveStatus && millis() - lastStatus > 9000) {
         paired = false;
@@ -513,6 +540,7 @@ void loop() {
         enter(idle);
     }
     triggered = false;
+    offered = none;
     drawFace();
     delay(2);
 }

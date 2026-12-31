@@ -14,6 +14,7 @@ import serial
 from serial.tools import list_ports
 
 from activity import desktop_phase
+from alerts import Alerts
 from providers import ASR, TTS, Agent, Settings
 from providers.audio import MAX_INPUT, MAX_REPLY, RATE, encode_wav
 from wake import FRAME_BYTES, WakeWord
@@ -101,11 +102,12 @@ def speaker_test(port, pcm):
 
 class VoiceSession:
     """Keep providers across connections. Only the main thread touches USB."""
-    def __init__(self, executor, respond, *, cue=b"", follow=False):
+    def __init__(self, executor, respond, *, cue=b"", follow=False, alerts=None):
         self.executor = executor
         self.respond = respond
         self.pending = None
         self.cue = cue
+        self.alerts = alerts
         self.follow = follow
         self.offer_follow = False
 
@@ -128,7 +130,17 @@ class VoiceSession:
             if port.in_waiting and port.readline(100).strip() == b"STACKCHAN 1":
                 raise serial.SerialException("设备已重启")
             if self.pending.done() and events.empty() and now >= hold:
-                result = self.pending.result()
+                try:
+                    result = self.pending.result()
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+                    # Voice turns use codex exec and are excluded from the
+                    # desktop watcher. Report an agent error in this turn.
+                    if (phase in {"THINK", "RUN", "EDIT"} and self.alerts
+                            and "FAIL" in self.alerts.audio):
+                        port.write(f"STATE {turn} STOP\n".encode())
+                        print("语音任务执行失败", flush=True)
+                        return self.alerts.audio["FAIL"]
+                    raise
                 self.offer_follow = self.follow and phase == "DONE"
                 return result
             if now < hold:
@@ -189,6 +201,9 @@ def connect_loop(requested, respond, wake=None, identity=None):
 def serve(port, respond, on_connected=lambda: None, wake=None):
     connected = False
     session = respond if isinstance(respond, VoiceSession) and wake else None
+    alerts = respond.alerts if isinstance(respond, VoiceSession) else None
+    offered = None
+    following = False
     pending_cue = None
     if wake:
         wake.reset()
@@ -203,6 +218,10 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
             continue
         last_seen = time.monotonic()
         if line in (b"FOLLOW OPEN", b"FOLLOW CANCEL", b"FOLLOW VOICE", b"FOLLOW TIMEOUT"):
+            following = line == b"FOLLOW OPEN"
+            print(line.decode("ascii"), flush=True)
+            continue
+        if line in (b"NOTICE END", b"NOTICE STOP"):
             print(line.decode("ascii"), flush=True)
             continue
         if line == b"STACKCHAN 1":
@@ -213,6 +232,25 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
                       "已连接。按住屏幕说话，松开发送。", flush=True)
                 connected = True
                 on_connected()
+                if alerts:
+                    alerts.reset()
+            if alerts and not following:
+                offered = alerts.poll()
+                if offered:
+                    port.write(f"NOTICE {offered}\n".encode())
+            continue
+        if offered and line == f"NOTICE {offered}".encode():
+            kind, offered = offered, None
+            clip = alerts.take(kind)
+            if not clip:
+                continue
+            if wake:
+                wake.reset()
+            try:
+                send_audio(port, 0, clip)
+                print("已传输提醒", kind, flush=True)
+            except ValueError as exc:
+                raise serial.SerialException("提醒传输失败") from exc
             continue
         frame = re.fullmatch(rb"MIC (\d{1,10}) (\d{1,6}) (\d{1,10})", line)
         if frame:
@@ -243,6 +281,8 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
         if not connected or not match:
             continue
         turn, size, checksum = map(int, match.groups())
+        following = False
+        offered = None
         pending_cue = None
         if wake:
             wake.reset()
@@ -311,6 +351,7 @@ def main():
     parser.add_argument("--device-id", help="按 USB 序列号绑定设备")
     parser.add_argument("--wake", action="store_true", help="使用本机模型检测“小墙”")
     parser.add_argument("--no-follow-up", action="store_true", help="每轮都需要说唤醒词")
+    parser.add_argument("--alerts", action="store_true", help="播报本机 Codex 任务和审批提醒")
     parser.add_argument("--background", action="store_true", help="隐藏对话内容")
     parser.add_argument("--allow-edits", action="store_true")
     opts = parser.parse_args()
@@ -365,7 +406,12 @@ def main():
                 cue = wake_cue(tts)
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
                 print("提示音生成失败，保留屏幕唤醒提示", flush=True)
-        session = VoiceSession(executor, respond, cue=cue, follow=not opts.no_follow_up)
+        alerts = None
+        if opts.alerts:
+            from providers.local import MacSay
+            alerts = Alerts(tts if isinstance(tts, MacSay) else MacSay())
+        session = VoiceSession(executor, respond, cue=cue, follow=not opts.no_follow_up,
+                               alerts=alerts)
         connect_loop(opts.port, session, wake, opts.device_id)
 
 
