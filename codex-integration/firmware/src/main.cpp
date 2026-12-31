@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <Preferences.h>
 #include <esp_rom_crc.h>
 
 namespace {
@@ -8,6 +9,7 @@ constexpr size_t recordLimit = rate * 15;
 constexpr size_t capacity = rate * 45 * sizeof(int16_t);
 constexpr size_t chunk = 2048;
 constexpr size_t block = 640;
+constexpr size_t wakeBlock = rate / 10;
 constexpr uint16_t ink = 0x08E6, milk = 0xFF9B, mint = 0x6757, coral = 0xFC30;
 M5Canvas face(&M5.Display);
 int16_t *audio;
@@ -23,10 +25,23 @@ bool liveStatus, smiling;
 uint32_t since, lastReady, lastHello, turn, lastFrame;
 size_t recorded, playSamples;
 bool paired, touched, testingSpeaker;
+Preferences prefs;
+bool wakeEnabled, muted, streaming, handsFree, triggered;
+unsigned sequence, head, sentFrames;
+float noise = 30;
 String line;
 const char *problem;
 
 bool online() { return paired && millis() - lastReady < 4500; }
+bool canWake() { return online() && wakeEnabled && !muted; }
+
+void stopStream() {
+    if (!streaming) return;
+    while (M5.Mic.isRecording()) delay(1);
+    M5.Mic.end();
+    streaming = false;
+    sentFrames = 0;
+}
 
 void enter(State next) {
     if (next == idle && state == speaking && !testingSpeaker && phase == done) {
@@ -46,6 +61,7 @@ void enter(State next) {
 }
 
 void fail(const char *msg) {
+    stopStream();
     if (testingSpeaker) {
         Serial.println("TEST ERROR");
         testingSpeaker = false;
@@ -73,7 +89,13 @@ void drawFace() {
     face.setTextDatum(middle_center);
     face.setTextColor(accent);
     face.setFont(&fonts::Font0);
-    face.drawString("S T A C K  /  0 1", 160, 24);
+    if (state == idle && online() && wakeEnabled) {
+        face.setFont(&fonts::efontCN_16);
+        face.setTextColor(muted ? coral : mint);
+        face.drawString(muted ? "唤醒已关 · 点此开启" : "监听中 · 点此关闭", 160, 24);
+    } else {
+        face.drawString("S T A C K  /  0 1", 160, 24);
+    }
     for (int side : {-1, 1}) {
         const int x = 160 + side * 66 + look;
         face.fillRoundRect(x - 15, y + 29, 30, 7, 3, 0xB30C);
@@ -113,8 +135,9 @@ void drawFace() {
             face.fillCircle(160 + i, mouth + (state == error ? 1 : -1) * i*i/40, 2, milk);
     }
     const char *label = online() ? phaseLabels[visible] : "请连接电脑并启动助手";
+    if (state == idle && canWake() && visible == rest) label = "叫小墙或按住说话";
     if (state == listening) {
-        label = "松开发送";
+        label = handsFree ? "我在听，轻点取消" : "松开发送";
         face.fillRoundRect(50, 177, 220, 4, 2, 0x31CA);
         face.fillRect(50, 177, recorded * 220 / recordLimit, 4, mint);
     } else if (state == waiting) label = phaseLabels[visible];
@@ -126,12 +149,52 @@ void drawFace() {
     face.pushSprite(0, 0);
 }
 
-void recordTurn() {
+float rms(const int16_t *samples, size_t n) {
+    float sum = 0, squares = 0;
+    for (size_t i = 0; i < n; ++i) {
+        float x = samples[i];
+        sum += x;
+        squares += x * x;
+    }
+    float mean = sum / n;
+    return sqrtf(std::max(0.f, squares / n - mean * mean));
+}
+
+// Two alternating 100 ms buffers in PSRAM. Only send completed buffers.
+void streamWake() {
+    if (!streaming) {
+        if (!M5.Mic.begin()) return fail("麦克风异常");
+        streaming = true;
+        head = 0;
+        ++sequence;  // A gap tells the host to discard partial keywords.
+        if (!M5.Mic.record(audio, wakeBlock, rate) ||
+            !M5.Mic.record(audio + wakeBlock, wakeBlock, rate)) return fail("麦克风异常");
+    }
+    if (M5.Mic.isRecording() == 2) return;
+    int16_t *samples = audio + head * wakeBlock;
+    float level = rms(samples, wakeBlock);
+    noise += (level < noise ? .15f : .02f) * (std::min(level, 2 * noise + 10) - noise);
+    auto data = reinterpret_cast<uint8_t *>(samples);
+    constexpr size_t bytes = wakeBlock * 2;
+    Serial.printf("MIC %u %u %u\n", ++sequence, unsigned(bytes), esp_rom_crc32_le(0, data, bytes));
+    if (Serial.write(data, bytes) != bytes) return fail("监听传输失败");
+    Serial.flush();
+    if (sentFrames < 5) ++sentFrames;
+    if (!M5.Mic.record(samples, wakeBlock, rate)) return fail("麦克风异常");
+    head ^= 1;
+}
+
+void recordTurn(bool automatic) {
+    stopStream();
+    handsFree = automatic;
     recorded = 0;
     enter(listening);
     drawFace();
     if (!M5.Mic.begin()) return fail("麦克风异常");
     bool ok = true;
+    size_t voiced = 0, quiet = 0;
+    bool heard = false, cancelled = false;
+    const float threshold = std::max(65.f, noise * 2.8f);
     while (recorded + block <= recordLimit) {
         // record() queues up to two buffers. Keep them alive in PSRAM.
         if (!M5.Mic.record(audio + recorded, block, rate)) {
@@ -141,12 +204,28 @@ void recordTurn() {
         recorded += block;
         M5.update();
         drawFace();
-        if (!M5.Touch.getDetail().isPressed()) break;
+        bool down = M5.Touch.getDetail().isPressed();
+        if (!automatic) {
+            if (!down) break;
+        } else if (down) {
+            touched = cancelled = true;
+            break;
+        } else if (recorded >= 3 * block) {
+            // At most the two newest blocks can still be in flight.
+            if (rms(audio + recorded - 3 * block, block) > threshold) {
+                if (++voiced >= 3) heard = true;
+                quiet = 0;
+            } else {
+                voiced = 0;
+                ++quiet;
+            }
+            if (heard ? quiet >= 25 : recorded >= 5 * rate) break;
+        }
     }
     while (M5.Mic.isRecording()) delay(1);
     M5.Mic.end();
     if (!ok) return fail("麦克风异常");
-    if (recorded < rate / 3) return enter(idle);
+    if (cancelled || (automatic && !heard) || recorded < rate / 3) return enter(idle);
     enter(waiting);
     drawFace();
     if (++turn == 0) ++turn;  // Turn 0 is reserved for speaker checks.
@@ -163,6 +242,7 @@ void recordTurn() {
 }
 
 void playReply(unsigned id, uint32_t bytes, uint32_t crc) {
+    stopStream();
     if (bytes == 0 || bytes > capacity || bytes % 2) return fail("音频长度异常");
     auto data = reinterpret_cast<uint8_t *>(audio);
     enter(fetching);
@@ -200,9 +280,13 @@ void command() {
             liveStatus = true;
             break;
         }
-    } else if (line == "READY 1") {
+    } else if (line == "READY 1" || line == "READY 1 WAKE") {
         paired = true;
+        wakeEnabled = line == "READY 1 WAKE";
         lastReady = millis();
+    } else if (state == idle && canWake() && streaming &&
+               sscanf(line.c_str(), "LISTEN %u", &id) == 1 && sequence - id < sentFrames) {
+        triggered = true;
     } else if (state == idle && online() && line == "INFO") {
         Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
                       unsigned(ESP.getPsramSize()), M5.Touch.isEnabled(),
@@ -241,6 +325,7 @@ void setup() {
         while (true) delay(1000);
     }
     line.reserve(80);
+    if (prefs.begin("stackchan")) muted = prefs.getBool("muted", false);
     turn = esp_random();
     enter(idle);
 }
@@ -269,7 +354,16 @@ void loop() {
             Serial.flush();
             lastHello = millis();
         }
-        if (online() && pressed) recordTurn();
+        if (online() && pressed && wakeEnabled && M5.Touch.getDetail().y < 48) {
+            muted = !muted;
+            prefs.putBool("muted", muted);
+        } else if (online() && pressed) {
+            recordTurn(false);
+        } else if (triggered && canWake()) {
+            recordTurn(true);
+        }
+        if (state == idle && canWake()) streamWake();
+        else stopStream();
     } else if (state == speaking && (pressed || !M5.Speaker.isPlaying())) {
         if (testingSpeaker) {
             Serial.println(pressed ? "TEST STOP" : "TEST DONE");
@@ -286,6 +380,7 @@ void loop() {
     } else if (state == error && millis() - since > 3000) {
         enter(idle);
     }
+    triggered = false;
     drawFace();
     delay(2);
 }

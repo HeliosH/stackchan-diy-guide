@@ -16,4 +16,19 @@ if ! check_model >/dev/null 2>&1; then
     tar -xjf .cache/asr.tar.bz2 -C models --strip-components=1 "$name/model.int8.onnx" "$name/tokens.txt"
     check_model
 fi
-.venv/bin/python bridge.py --self-test
+if [[ ${1:-} == --wake ]]; then
+    name=sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+    check_wake() {
+        echo "b2f7c89690dc8ce4c6ed6afeab7cd800c36ad1421fb6b6302b4a4b194cf7f35f  .cache/wake.tar.bz2" | shasum -a 256 -c -
+    }
+    if ! check_wake >/dev/null 2>&1; then
+        curl -fL --retry 3 -o .cache/wake.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$name.tar.bz2"
+        check_wake
+    fi
+    mkdir -p models/kws
+    LC_ALL=C tar -xjf .cache/wake.tar.bz2 -C models/kws --strip-components=1 \
+        "$name/tokens.txt" "$name/"{encoder,decoder,joiner}-epoch-12-avg-2-chunk-16-left-64.onnx
+    .venv/bin/python bridge.py --wake --self-test
+else
+    .venv/bin/python bridge.py --self-test
+fi

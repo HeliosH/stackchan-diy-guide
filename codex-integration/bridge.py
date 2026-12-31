@@ -15,6 +15,7 @@ from serial.tools import list_ports
 from activity import desktop_phase
 from providers import ASR, TTS, Agent, Settings
 from providers.audio import MAX_INPUT, MAX_REPLY, RATE, encode_wav
+from wake import FRAME_BYTES, WakeWord
 
 ROOT = Path(__file__).resolve().parent
 CHUNK = 2048
@@ -137,8 +138,7 @@ def select_port(devices, requested, identity):
     return matches[0] if len(matches) == 1 else None
 
 
-def connect_loop(requested, respond):
-    identity = None
+def connect_loop(requested, respond, wake=None, identity=None):
     waiting = False
     while True:
         try:
@@ -159,14 +159,16 @@ def connect_loop(requested, respond):
                         identity = device.serial_number
                         requested = device.device
 
-                    serve(port, respond, connected)
+                    serve(port, respond, connected, wake)
         except (serial.SerialException, OSError) as exc:
             print(f"USB 连接中断，正在重试：{exc}", file=sys.stderr)
         time.sleep(1.5)
 
 
-def serve(port, respond, on_connected=lambda: None):
+def serve(port, respond, on_connected=lambda: None, wake=None):
     connected = False
+    if wake:
+        wake.reset()
     last_seen = time.monotonic()
     while True:
         line = port.readline(100).strip()
@@ -178,26 +180,46 @@ def serve(port, respond, on_connected=lambda: None):
             continue
         last_seen = time.monotonic()
         if line == b"STACKCHAN 1":
-            port.write(f"READY 1\nSTATE 0 {desktop_phase()}\n".encode())
+            ready = "READY 1 WAKE" if wake else "READY 1"
+            port.write(f"{ready}\nSTATE 0 {desktop_phase()}\n".encode())
             if not connected:
-                print("已连接。按住屏幕说话，松开发送。", flush=True)
+                print("已连接，可说“小墙”唤醒或按住说话。" if wake else
+                      "已连接。按住屏幕说话，松开发送。", flush=True)
                 connected = True
                 on_connected()
+            continue
+        frame = re.fullmatch(rb"MIC (\d{1,10}) (\d{1,6}) (\d{1,10})", line)
+        if frame:
+            seq, size, crc = map(int, frame.groups())
+            if size != FRAME_BYTES:
+                raise serial.SerialException("监听帧长度异常")
+            try:
+                pcm = receive(port, size)
+            except ValueError as exc:
+                raise serial.SerialException("监听传输中断") from exc
+            if connected and wake and zlib.crc32(pcm) == crc and wake.feed(seq, pcm):
+                port.write(f"LISTEN {seq}\n".encode())
+                print("已检测到唤醒词", flush=True)
             continue
         match = re.fullmatch(rb"REC (\d{1,10}) (\d{1,6}) (\d{1,10})", line)
         if not connected or not match:
             continue
         turn, size, checksum = map(int, match.groups())
+        if wake:
+            wake.reset()
         try:
             pcm = receive(port, size)
             if zlib.crc32(pcm) != checksum:
                 raise ValueError("录音校验失败")
+            print("已收到录音", flush=True)
             reply = respond(port, turn, pcm)
             send_audio(port, turn, reply)
+            print("回复音频已传输", flush=True)
             last_seen = time.monotonic()
         except serial.SerialException:
             raise
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print("本轮失败", type(exc).__name__, flush=True)
             print(f"本轮失败：{exc}", file=sys.stderr)
             port.write(f"ERROR {turn}\n".encode())
 
@@ -210,26 +232,28 @@ def find_port():
     return devices[0]
 
 
-def answer(text: str, agent: Agent, tts: TTS, progress=None) -> bytes:
-    print("你说：", text, flush=True)
+def answer(text: str, agent: Agent, tts: TTS, progress=None, *, background=False) -> bytes:
+    if not background:
+        print("你说：", text, flush=True)
     if progress:
         progress("THINK")
         reply = agent.ask(text, progress=progress)
         progress("DONE")
     else:
         reply = agent.ask(text)
-    print("回复：", reply, flush=True)
+    if not background:
+        print("回复：", reply, flush=True)
     return tts.synthesize(spoken(reply))
 
 
-def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS, progress=None) -> bytes:
+def voice_turn(pcm: bytes, asr: ASR, agent: Agent, tts: TTS, progress=None, *, background=False) -> bytes:
     text = asr.transcribe(pcm).strip()
     if text.rstrip("。！？!?.") in ("重新开始对话", "开启新对话"):
         agent.reset()
         return tts.synthesize("好的，我们重新聊。")
     if not text:
         return tts.synthesize("没听清，请再说一遍。")
-    return answer(text, agent, tts, progress)
+    return answer(text, agent, tts, progress, background=background)
 
 
 def main():
@@ -245,10 +269,16 @@ def main():
     parser.add_argument("--voice", help="覆盖当前 TTS 的音色")
     parser.add_argument("--project", type=Path, help="Codex 工作目录")
     parser.add_argument("--port")
+    parser.add_argument("--device-id", help="按 USB 序列号绑定设备")
+    parser.add_argument("--wake", action="store_true", help="使用本机模型检测“小墙”")
+    parser.add_argument("--background", action="store_true", help="隐藏对话内容")
     parser.add_argument("--allow-edits", action="store_true")
     opts = parser.parse_args()
+    if opts.wake and opts.allow_edits:
+        parser.error("唤醒模式不支持 --allow-edits")
+    wake = WakeWord() if opts.wake else None
     if opts.echo:
-        return connect_loop(opts.port, lambda port, turn, pcm: pcm)
+        return connect_loop(opts.port, lambda port, turn, pcm: pcm, wake, opts.device_id)
     else:
         settings = Settings(opts.config)
         tts = settings.tts(opts.voice)
@@ -268,6 +298,12 @@ def main():
             print(f"合成 {len(sample)/(2*RATE):.2f} 秒，识别结果：{text}")
             if "项目" not in text:
                 raise RuntimeError("未能识别测试句中的“项目”")
+            if wake:
+                sample = tts.synthesize("小墙") + bytes(2 * RATE)
+                if not any(wake.feed(i, sample[i*FRAME_BYTES:(i+1)*FRAME_BYTES])
+                           for i in range(len(sample) // FRAME_BYTES)):
+                    raise RuntimeError("未检测到合成的唤醒词")
+                print("唤醒词“小墙”检测通过")
             return
         agent = settings.agent(opts.project, opts.allow_edits)
         print(f"Agent · {settings.names['agent']}", flush=True)
@@ -280,10 +316,10 @@ def main():
             return
 
         def respond(pcm, progress):
-            return voice_turn(pcm, asr, agent, tts, progress)
+            return voice_turn(pcm, asr, agent, tts, progress, background=opts.background)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        connect_loop(opts.port, VoiceSession(executor, respond))
+        connect_loop(opts.port, VoiceSession(executor, respond), wake, opts.device_id)
 
 
 if __name__ == "__main__":

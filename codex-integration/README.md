@@ -1,6 +1,6 @@
 # 让 CoreS3 陪你和 Codex 对话
 
-把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。
+把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。也可以开启本地唤醒，说“小墙”，等屏幕显示“我在听”再提问。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。
 
 这是一个独立的 Arduino 固件。刷写会覆盖原有程序，若要保留原系统，请先备份固件和配置。本版不加载仓库里的 Moddable 模组，也不控制舵机。已有固件包和组装教程仍在[仓库首页](../README.md)。
 
@@ -43,7 +43,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
 | 配置段 | 默认 provider | 切到 `"compatible"` 后发送的内容 | 接口要求 |
 | --- | --- | --- | --- |
-| `[asr]` | `paraformer` | 按住屏幕录下的 WAV | [转写](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)使用 `/audio/transcriptions`，接收 multipart 文件并返回 JSON 字段 `text` |
+| `[asr]` | `paraformer` | 按住或唤醒后录下的 WAV | [转写](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)使用 `/audio/transcriptions`，接收 multipart 文件并返回 JSON 字段 `text` |
 | `[tts]` | `say` | 整理后要朗读的文字 | [语音合成](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)使用 `/audio/speech`，必须支持 `response_format="wav"` 和 PCM16 WAV |
 | `[agent]` | `codex` | 当前文字和最近 6 轮对话 | [聊天](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)使用非流式 `/chat/completions`，返回 `choices[0].message.content` 文本 |
 
@@ -90,6 +90,35 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
    把 `--project` 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 `--port /dev/cu.usbmodemXXXX`。普通对话和 `--echo` 会等待设备接入并自动重连。刷写固件或运行独立的扬声器测试前，请先用 Ctrl+C 退出占用串口的桥接程序。
 
+## 说“小墙”唤醒
+
+先刷入本目录的新版固件，退出占用串口的程序。首次使用运行 `./setup.sh --wake` 安装并校验 [sherpa-onnx 中文关键词模型](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html)。只想前台试用时，运行 `.venv/bin/python bridge.py --project .. --wake`。省略 `--wake` 时只支持按住说话。加上 `--echo --wake` 可以只测试唤醒和原声回放。
+
+1. 看到顶部“监听中”，对着 CoreS3 说“小墙”。等屏幕显示“我在听”后，再说问题。唤醒词和问题之间要留出停顿。
+2. 停顿约 1 秒自动提交，最长 15 秒。若约 5 秒没有检测到说话声，自动回到待机。收音时轻点屏幕取消，播报时轻点可打断。
+3. 待机时轻点顶部即可关闭或恢复唤醒，设备会记住开关。关闭后仍可按住屏幕中下部说话。
+
+打开唤醒后，待机音频通过 USB 传到 Mac 进行本地关键词检测，不保存待机录音，也不把它交给 ASR 或 Agent。录制问题、等待结果和播放时暂停唤醒检测。Mac 停止回复心跳约 4.5 秒后，设备停止传送待机音频。短词可能误触发，“小强”等同音词也能唤醒，附近其他人也能发起对话。唤醒模式不接受 `--allow-edits`。问题录音、转写和回复仍按所选服务的配置处理。
+
+## Mac 登录后自动启动
+
+接好目标设备，先退出前台桥接程序。以下命令为当前用户安装登录项并立即启动，无需 sudo。若还没有安装语音模型，先运行 `./setup.sh --wake`。
+
+```bash
+.venv/bin/python autostart.py install --wake --project ..
+.venv/bin/python autostart.py status
+```
+
+已有自定义配置时，在安装命令后追加 `--config config.toml`。多台设备可追加 `--port /dev/cu.usbmodemXXXX`。安装时会记录 USB 序列号，之后只连接这一台设备。登录时未插入设备也会等待接入。服务由当前用户的 `~/Library/LaunchAgents/local.stackchan.bridge.plist` 管理，进程退出后会重新启动。请保持代码目录和虚拟环境路径不变。登录项不会自动继承终端中临时导出的密钥。
+
+```bash
+.venv/bin/python autostart.py stop       # 暂停，方便刷写或前台排查
+.venv/bin/python autostart.py start      # 恢复
+.venv/bin/python autostart.py uninstall  # 停止并移除登录项
+```
+
+要改启动参数，重新执行安装命令即可。若只想按住说话，去掉安装命令中的 `--wake`。后台桥接日志 `.cache/service.log` 记录连接、唤醒和传输状态，隐藏提问和回复内容。Codex 自身仍会保留会话记录。若启动失败，用 `stop` 暂停服务后在前台运行相同配置查看错误详情。
+
 ## 状态表情和 USB 自动重连
 
 升级时需要同时更新 Mac 程序和 CoreS3 固件。语音对话默认启用状态联动。桌宠会在识别语音时显示提示，思考时抬眼，执行命令时转动眼珠，修改文件时眼睛变成尖括号，收到回复后眯眼笑。正常播报仍可轻点打断。完成表示 Agent 已给出回复，任务结果以回复为准。默认只读模式下，通常不会出现修改文件的表情。
@@ -100,7 +129,7 @@ USB 断开后请保持 Mac 端程序运行，接回原设备即可。桥接每�
 
 ### 可选的其他 Codex 会话联动
 
-从屏幕按住说话发起的 Codex 任务无需额外设置。若希望这个仓库里其他本地 Codex 会话也能在空闲时驱动桌宠，可使用 [项目钩子模板](hooks.example.json)。模板只适用于本仓库的目录结构。先检查 [activity.py](activity.py) 和模板，确认信任代码后，在 `codex-integration/` 运行以下命令。如果已有项目钩子，请手动合并需要的事件，`cp -n` 会保留原文件。
+由语音发起的 Codex 任务无需额外设置。若希望这个仓库里其他本地 Codex 会话也能在空闲时驱动桌宠，可使用 [项目钩子模板](hooks.example.json)。模板只适用于本仓库的目录结构。先检查 [activity.py](activity.py) 和模板，确认信任代码后，在 `codex-integration/` 运行以下命令。如果已有项目钩子，请手动合并需要的事件，`cp -n` 会保留原文件。
 
 ```bash
 mkdir -p ../.codex
@@ -111,7 +140,7 @@ cp -n hooks.example.json ../.codex/hooks.json
 
 ## 日常使用
 
-- **按住说话**。每段约 0.35 至 15 秒，松手或到达上限就提交。等 `按住说话` 再提下一个问题。没有持续监听或语音唤醒。
+- **按住说话**。每段约 0.35 至 15 秒，松手或到达上限就提交。等回到待机界面再提下一个问题。
 - **轻点打断**。播报时轻点屏幕停止播放。终端保留完整回复，朗读会跳过代码块、缩短长文本，每次最多播放 45 秒。
 - **换个话题**。单独说“重新开始对话”或“开启新对话”，也可以重启桥接程序。仅续接本次启动创建的专用会话，不接管已有桌面聊天。开启新对话不会删除 Codex 的历史记录。
 - **切换语音**。用 `say -v '?'` 查看本机可用的音色，使用系统语音时可在启动命令中追加 `--voice Tingting`。若无普通话音色，在 macOS 辅助功能的朗读设置里安装。
@@ -123,9 +152,13 @@ cp -n hooks.example.json ../.codex/hooks.json
 | --- | --- |
 | [firmware/src/main.cpp](firmware/src/main.cpp) | M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。 |
 | [bridge.py](bridge.py) | 默认用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
+| [wake.py](wake.py) | 本地关键词检测，拼音和显示名称见 [xiaoqiang.txt](xiaoqiang.txt)。 |
+| [autostart.py](autostart.py) | 安装和管理 Mac 登录项。 |
 | [tests/test_bridge.py](tests/test_bridge.py) | 用伪终端模拟录音、坏包与分块回传。运行 `.venv/bin/python -m unittest discover -s tests -v`。 |
 
 USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。Mac 端用 `STATE 序号 状态名` 更新表情，序号 0 的状态仅在空闲时显示。板端发 `REC 序号 字节数 CRC32` 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 `PLAY 序号 字节数 CRC32` 应答，板端用 `NEXT 序号 字节偏移` 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。
+
+启用唤醒时，Mac 用 `READY 1 WAKE` 应答。板端每 100 毫秒发送一帧 `MIC 序号 3200 CRC32` 和 PCM。检测到关键词后 Mac 发送 `LISTEN 序号`，板端仅在监听时接受最近 5 帧内的请求。随后录音并走常规 `REC` 流程。
 
 CoreS3 的外部 PSRAM 使用四线模式。若串口输出 `opi psram: PSRAM ID read error` 或屏幕显示 `PSRAM unavailable`，检查 [platformio.ini](firmware/platformio.ini) 中的 `qio_qspi` 配置，重新构建并刷写。扬声器测试通过 `INFO` 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 `TEST DONE` 表示播放任务结束，实际声音需现场确认。
 
