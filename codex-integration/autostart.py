@@ -64,6 +64,7 @@ def main():
     parser.add_argument("--wake", action="store_true")
     parser.add_argument("--no-follow-up", action="store_true")
     parser.add_argument("--alerts", action="store_true")
+    parser.add_argument("--wifi", action="store_true")
     opts = parser.parse_args()
     if sys.platform != "darwin" or os.getuid() == 0:
         parser.error("请在 Mac 登录账户中运行，不要使用 sudo")
@@ -90,6 +91,8 @@ def main():
             job["ProgramArguments"].append("--no-follow-up")
         if opts.alerts:
             job["ProgramArguments"].append("--alerts")
+        if opts.wifi:
+            job["ProgramArguments"].append("--wifi")
         subprocess.run(job["ProgramArguments"] + ["--check-config"], check=True)
         PLIST.parent.mkdir(exist_ok=True, parents=True)
         LOG.parent.mkdir(exist_ok=True, parents=True, mode=0o700)

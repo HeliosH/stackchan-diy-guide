@@ -5,6 +5,7 @@
 #include "pet.h"
 #include "senses.h"
 #include "vision.h"
+#include "link.h"
 
 namespace {
 constexpr uint32_t rate = 16000;
@@ -16,6 +17,7 @@ static_assert(block * 1000 == rate * pet::Speech::blockMs, "VAD block duration")
 static_assert((recordLimit + 11 * rate) * sizeof(int16_t) <= capacity, "follow-up buffer");
 constexpr size_t wakeBlock = rate / 10;
 constexpr uint16_t ink = 0x08E6, milk = 0xFF9B, mint = 0x6757, coral = 0xFC30;
+PetLink channel;
 M5Canvas face(&M5.Display);
 int16_t *audio;
 enum State { idle, prompting, continuing, listening, waiting, fetching, speaking, error };
@@ -89,8 +91,8 @@ void sense(bool available) {
     // pending arrival while the person is still visible and the host opted in.
     if (hello && (!vision::enabled() || !presence.watching(now))) hello = false;
     if (hello && available && online() && welcomeEnabled) {
-        Serial.print("SEEN\n");
-        Serial.flush();
+        channel.print("SEEN\n");
+        channel.flush();
         hello = false;
     }
 }
@@ -126,7 +128,7 @@ void fail(const char *msg) {
     notice = none;
     greeting = followAfterReply = false;
     if (testingSpeaker) {
-        Serial.println("TEST ERROR");
+        channel.println("TEST ERROR");
         testingSpeaker = false;
     }
     problem = msg;
@@ -212,6 +214,11 @@ void drawFace() {
         }
     } else {
         face.drawString("S T A C K  /  0 1", 160, 24);
+    }
+    if (state == idle && online()) {
+        face.setFont(&fonts::Font0);
+        face.setTextColor(channel.wireless() ? mint : milk);
+        face.drawString(channel.wireless() ? "WiFi" : "USB", 112, 24);
     }
     decoration(mood, age, y);
     for (int side : {-1, 1}) {
@@ -334,9 +341,9 @@ void streamWake() {
     noise += (level < noise ? .15f : .02f) * (std::min(level, 2 * noise + 10) - noise);
     auto data = reinterpret_cast<uint8_t *>(samples);
     constexpr size_t bytes = wakeBlock * 2;
-    Serial.printf("MIC %u %u %u\n", ++sequence, unsigned(bytes), esp_rom_crc32_le(0, data, bytes));
-    if (Serial.write(data, bytes) != bytes) return fail("监听传输失败");
-    Serial.flush();
+    channel.printf("MIC %u %u %u\n", ++sequence, unsigned(bytes), esp_rom_crc32_le(0, data, bytes));
+    if (channel.write(data, bytes) != bytes) return fail("监听传输失败");
+    channel.flush();
     if (sentFrames < 5) ++sentFrames;
     if (!M5.Mic.record(samples, wakeBlock, rate)) return fail("麦克风异常");
     head ^= 1;
@@ -346,8 +353,8 @@ void pollSerial();
 
 void heartbeat() {
     if (millis() - lastHello >= 1000) {
-        Serial.print("STACKCHAN 1\n");
-        Serial.flush();
+        channel.print("STACKCHAN 1\n");
+        channel.flush();
         lastHello = millis();
     }
 }
@@ -359,7 +366,7 @@ void recordTurn(bool automatic, bool follow = false) {
     if (follow) {
         // Require a fresh lease after playback, which can outlast the old one.
         paired = false;
-        Serial.print("FOLLOW OPEN\n");
+        channel.print("FOLLOW OPEN\n");
         lastHello = millis() - 1000;
         heartbeat();
     }
@@ -414,8 +421,8 @@ void recordTurn(bool automatic, bool follow = false) {
     while (M5.Mic.isRecording()) delay(1);
     M5.Mic.end();
     if (follow) {
-        Serial.println(cancelled || !ok ? "FOLLOW CANCEL" : speech.heard ? "FOLLOW VOICE" : "FOLLOW TIMEOUT");
-        Serial.flush();
+        channel.println(cancelled || !ok ? "FOLLOW CANCEL" : speech.heard ? "FOLLOW VOICE" : "FOLLOW TIMEOUT");
+        channel.flush();
     }
     if (!ok) return fail("麦克风异常");
     if (cancelled || (automatic && !speech.heard) || recorded < rate / 3) return enter(idle);
@@ -425,13 +432,13 @@ void recordTurn(bool automatic, bool follow = false) {
     auto data = reinterpret_cast<uint8_t *>(audio + offset);
     size_t bytes = recorded * 2;
     uint32_t crc = esp_rom_crc32_le(0, data, bytes);
-    Serial.printf("REC %u %u %u\n", turn, unsigned(bytes), crc);
+    channel.printf("REC %u %u %u\n", turn, unsigned(bytes), crc);
     for (size_t offset = 0; offset < bytes;) {
-        size_t n = Serial.write(data + offset, std::min(chunk, bytes - offset));
+        size_t n = channel.write(data + offset, std::min(chunk, bytes - offset));
         if (!n) return fail("录音传输失败");
         offset += n;
     }
-    Serial.flush();
+    channel.flush();
 }
 
 void playReply(unsigned id, uint32_t bytes, uint32_t crc) {
@@ -441,11 +448,11 @@ void playReply(unsigned id, uint32_t bytes, uint32_t crc) {
     enter(fetching);
     drawFace();
     for (size_t offset = 0; offset < bytes;) {
-        Serial.printf("NEXT %u %u\n", id, unsigned(offset));
+        channel.printf("NEXT %u %u\n", id, unsigned(offset));
         // Finish sending the request before blocking on the matching payload.
-        Serial.flush();
+        channel.flush();
         size_t count = std::min(chunk, size_t(bytes - offset));
-        if (Serial.readBytes(data + offset, count) != count) return fail("传输超时");
+        if (channel.readBytes(data + offset, count) != count) return fail("传输超时");
         offset += count;
     }
     if (esp_rom_crc32_le(0, data, bytes) != crc) return fail("音频校验失败");
@@ -494,16 +501,19 @@ void command() {
         if (bytes > (notice == none ? 4u : 16u) * rate) return fail("提示音过长");
         greeting = notice == none;
         playReply(id, bytes, crc);
+    } else if (state == idle && online() && line.startsWith("NET") && !channel.wireless()) {
+        stopStream();
+        channel.configure(line);
     } else if (state == idle && online() && line == "SENSORS") {
-        Serial.printf("SENSORS cam=%d frames=%u imu=%u als=%u raw=%u brightness=%d tilt=%d heap=%u\n",
+        channel.printf("SENSORS cam=%d frames=%u imu=%u als=%u raw=%u brightness=%d tilt=%d heap=%u\n",
                       vision::enabled(), vision::frames(), imuSamples, lightSamples, ambient,
                       light.brightness(), int(body.lean*100), ESP.getFreeHeap());
-        Serial.flush();
+        channel.flush();
     } else if (state == idle && online() && line == "INFO") {
-        Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
+        channel.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
                       unsigned(ESP.getPsramSize()), M5.Touch.isEnabled(),
                       M5.Mic.isEnabled(), M5.Speaker.isEnabled(), phaseNames[phase]);
-        Serial.flush();
+        channel.flush();
     } else if (state == idle && online() &&
                sscanf(line.c_str(), "PLAY %u %u %u", &id, &bytes, &crc) == 3 && id == 0) {
         testingSpeaker = true;
@@ -518,8 +528,8 @@ void command() {
 }
 
 void pollSerial() {
-    while (Serial.available() > 0) {
-        int c = Serial.read();
+    while (channel.available() > 0) {
+        int c = channel.read();
         if (c == '\n') {
             command();
             line = "";
@@ -554,6 +564,7 @@ void setup() {
     if (prefs.getBool("camera", true)) vision::start();
     else vision::stop();
     lightReady = M5.In_I2C.writeRegister8(0x23, 0x80, 0x01, 400000);
+    channel.begin();
     turn = esp_random();
     enter(idle);
 }
@@ -563,6 +574,21 @@ void loop() {
     bool down = M5.Touch.getDetail().isPressed();
     bool pressed = down && !touched;
     touched = down;
+    // Recording, playback and waiting intentionally suspend idle heartbeats.
+    // Allow a new handshake after returning to idle, even after a long reply.
+    bool expired = (state == idle && !online() && millis() - since > 5000) ||
+                   (state == waiting && millis() - lastStatus > 9000);
+    if (channel.service(state == idle && !down, expired)) {
+        stopStream();
+        paired = triggered = welcomeEnabled = false;
+        greeting = followAfterReply = false;
+        line = "";
+        lastHello = millis() - 1000;
+        if (state == waiting || state == prompting) {
+            notice = none;
+            enter(idle);
+        }
+    }
     pollSerial();
     sense(state == idle && phase == rest && !down && !triggered && offered == none);
     if (state == idle) {
@@ -597,29 +623,29 @@ void loop() {
             if (requestCue) {
                 stopStream();
                 enter(prompting);
-                Serial.printf("CUE %u\n", triggerId);
-                Serial.flush();
+                channel.printf("CUE %u\n", triggerId);
+                channel.flush();
             } else recordTurn(true);
         } else if (offered != none && !down && online() &&
                    (offered != welcome || (vision::enabled() && welcomeEnabled && phase == rest))) {
             stopStream();
             notice = offered;
             enter(prompting);
-            Serial.printf("NOTICE %s\n", noticeNames[notice]);
-            Serial.flush();
+            channel.printf("NOTICE %s\n", noticeNames[notice]);
+            channel.flush();
         }
         if (state == idle && canWake()) streamWake();
         else stopStream();
     } else if (state == speaking && (pressed || !M5.Speaker.isPlaying())) {
         if (testingSpeaker) {
-            Serial.println(pressed ? "TEST STOP" : "TEST DONE");
+            channel.println(pressed ? "TEST STOP" : "TEST DONE");
             testingSpeaker = false;
         }
         M5.Speaker.stop();
         M5.Speaker.end();
         if (notice != none) {
-            Serial.println(pressed ? "NOTICE STOP" : "NOTICE END");
-            Serial.flush();
+            channel.println(pressed ? "NOTICE STOP" : "NOTICE END");
+            channel.flush();
             notice = none;
         }
         const bool listen = !pressed && (greeting || followAfterReply);

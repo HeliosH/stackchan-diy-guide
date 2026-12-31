@@ -1,6 +1,7 @@
 """CoreS3 USB voice companion. Audio on the wire is mono PCM16 LE."""
 import argparse
 import queue
+import select
 import time
 from concurrent.futures import ThreadPoolExecutor
 import re
@@ -18,6 +19,7 @@ from alerts import Alerts
 from providers import ASR, TTS, Agent, Settings
 from providers.audio import MAX_INPUT, MAX_REPLY, RATE, encode_wav
 from wake import FRAME_BYTES, WakeWord
+from wireless import PAIR, Listener, NetworkPort, server_context, validate_pair
 
 ROOT = Path(__file__).resolve().parent
 CHUNK = 2048
@@ -171,10 +173,17 @@ def select_port(devices, requested, identity):
     return matches[0] if len(matches) == 1 else None
 
 
-def connect_loop(requested, respond, wake=None, identity=None):
+def connect_loop(requested, respond, wake=None, identity=None, wireless=None):
     waiting = False
     while True:
         try:
+            peer = wireless.take() if wireless else None
+            if peer:
+                waiting = False
+                with peer:
+                    print("Wi-Fi 已连接，双向 TLS 已验证", flush=True)
+                    serve(peer, respond, wake=wake)
+                continue
             devices = port_candidates()
             device = select_port(devices, requested, identity)
             if not device:
@@ -192,13 +201,14 @@ def connect_loop(requested, respond, wake=None, identity=None):
                         identity = device.serial_number
                         requested = device.device
 
-                    serve(port, respond, connected, wake)
+                    serve(port, respond, connected, wake, wireless)
+                    continue
         except (serial.SerialException, OSError) as exc:
-            print(f"USB 连接中断，正在重试：{exc}", file=sys.stderr)
-        time.sleep(1.5)
+            print("设备连接中断，正在重试", type(exc).__name__, flush=True)
+        time.sleep(.5 if wireless else 1.5)
 
 
-def serve(port, respond, on_connected=lambda: None, wake=None):
+def serve(port, respond, on_connected=lambda: None, wake=None, wireless=None):
     connected = False
     session = respond if isinstance(respond, VoiceSession) and wake else None
     alerts = respond.alerts if isinstance(respond, VoiceSession) else None
@@ -210,11 +220,19 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
         wake.reset()
     last_seen = time.monotonic()
     while True:
+        if wireless:
+            if not wireless.ready.empty():
+                return
+            if not select.select([port], [], [], .35)[0]:
+                if time.monotonic() - last_seen > (55 if connected else 6):
+                    raise serial.SerialException("USB 心跳超时")
+                continue
         line = port.readline(100).strip()
         if not line:
             # A long recording or playback intentionally pauses idle beacons.
             if (not connected or time.monotonic() - last_seen > 55 or
-                    not any(d.device == port.port for d in port_candidates())):
+                    (not isinstance(port, NetworkPort) and
+                     not any(d.device == port.port for d in port_candidates()))):
                 raise serial.SerialException("未收到设备心跳")
             continue
         last_seen = time.monotonic()
@@ -362,14 +380,33 @@ def main():
     parser.add_argument("--wake", action="store_true", help="使用本机模型检测“小墙”")
     parser.add_argument("--no-follow-up", action="store_true", help="每轮都需要说唤醒词")
     parser.add_argument("--alerts", action="store_true", help="播报本机 Codex 任务和审批提醒")
+    parser.add_argument("--wifi", action="store_true", help="优先使用配对的 Wi-Fi，USB 备用")
     parser.add_argument("--background", action="store_true", help="隐藏对话内容")
     parser.add_argument("--allow-edits", action="store_true")
     opts = parser.parse_args()
-    if opts.wake and opts.allow_edits:
-        parser.error("唤醒模式不支持 --allow-edits")
+    if (opts.wake or opts.wifi) and opts.allow_edits:
+        parser.error("唤醒和无线模式不支持 --allow-edits")
+    def open_listener():
+        if not opts.wifi:
+            return None
+        try:
+            opts.device_id = validate_pair(opts.device_id)
+            if opts.check_config:
+                server_context(PAIR)
+                return None
+            listener = Listener()
+            print("Wi-Fi 服务已启动，等待配对设备", flush=True)
+            return listener
+        except (OSError, ValueError) as exc:
+            if opts.check_config or not opts.device_id:
+                raise
+            print("Wi-Fi 服务不可用，仅使用 USB", type(exc).__name__, flush=True)
+            return None
+
     wake = WakeWord() if opts.wake else None
     if opts.echo:
-        return connect_loop(opts.port, lambda port, turn, pcm: pcm, wake, opts.device_id)
+        wireless = open_listener()
+        return connect_loop(opts.port, lambda port, turn, pcm: pcm, wake, opts.device_id, wireless)
     else:
         settings = Settings(opts.config)
         tts = settings.tts(opts.voice)
@@ -399,6 +436,7 @@ def main():
         agent = settings.agent(opts.project, opts.allow_edits)
         print(f"Agent · {settings.names['agent']}", flush=True)
         if opts.check_config:
+            open_listener()
             print("配置检查通过，尚未连接服务。")
             return
         if opts.ask is not None:
@@ -422,7 +460,10 @@ def main():
             alerts = Alerts(tts if isinstance(tts, MacSay) else MacSay())
         session = VoiceSession(executor, respond, cue=cue, follow=not opts.no_follow_up,
                                alerts=alerts)
-        connect_loop(opts.port, session, wake, opts.device_id)
+        # Don't start accepting TLS before loading models and preparing speech:
+        # the board needs a READY response within its five-second lease.
+        wireless = open_listener()
+        connect_loop(opts.port, session, wake, opts.device_id, wireless)
 
 
 if __name__ == "__main__":

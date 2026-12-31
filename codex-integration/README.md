@@ -1,6 +1,6 @@
 # 让 CoreS3 陪你和 Codex 对话
 
-把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。也可以开启本地唤醒，说“小墙”，听到“我在”后再提问。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。
+把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。也可以开启本地唤醒，说“小墙”，听到“我在”后再提问。下一轮可以接着问“从哪个文件开始读”。可以一直用 USB，也可以首次配对后改用 Wi-Fi。无线使用时要给小墙独立供电，Mac 需保持唤醒并运行桥接服务。
 
 这是一个独立的 Arduino 固件。刷写会覆盖原有程序，若要保留原系统，请先备份固件和配置。本版不加载仓库里的 Moddable 模组，也不控制舵机。已有固件包和组装教程仍在[仓库首页](../README.md)。
 
@@ -90,6 +90,33 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
    把 `--project` 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 `--port /dev/cu.usbmodemXXXX`。普通对话和 `--echo` 会等待设备接入并自动重连。刷写固件或运行独立的扬声器测试前，请先用 Ctrl+C 退出占用串口的桥接程序。
 
+## Wi-Fi 优先，USB 备用
+
+先按上面步骤刷入新版固件。准备一条 USB 数据线和能让两台设备互访的 2.4 GHz Wi-Fi。Mac 如果连接双频路由器的 5 GHz 频段，需要确保 2.4 GHz 端也能使用相同网络名和密码。使用 iPhone 个人热点时可开启“最大兼容性”。访客网络的设备隔离、Mac 休眠或防火墙拦截都可能导致无法连接。
+
+### 首次配对或更换网络
+
+在 `codex-integration/` 下执行。若运行着登录服务，先用 `.venv/bin/python autostart.py stop` 暂停。前台运行的桥接程序用 Ctrl+C 退出。用 `.venv/bin/python -m serial.tools.list_ports -v` 找到自己的 CoreS3，替换以下串口名。配对需要本机 `openssl` 命令。
+
+```bash
+.venv/bin/python pair_wifi.py --port /dev/cu.usbmodemXXXX --keychain
+.venv/bin/python autostart.py install --wifi --wake --alerts --project .. --port /dev/cu.usbmodemXXXX
+.venv/bin/python autostart.py status
+```
+
+- `--keychain` 只读取当前网络对应的 Mac 钥匙串条目。也可以去掉它，改为在本机终端输入网络名和密码，密码不会回显。网络接口默认 `en0`，其他接口用 `--interface en1` 等参数指定。
+- 配对会更换本机和设备的配对证书，设备确认后自动重启。若重启后串口名变化，安装登录项时改用新名称。用自定义配置时在安装命令加 `--config config.toml`。安装登录项需要接着 USB，之后可以直接无线启动。前台运行可用 `.venv/bin/python bridge.py --wifi --wake --alerts --project ..`。
+- 顶部显示 `WiFi` 或 `USB` 表示实际使用的通道。连接初期可能先显示 USB。设备空闲后自动优先切到 Wi-Fi，无线中断时，若数据线连着 Mac，会切回 USB。只接充电器无法走 USB 数据。无线恢复会再次自动连接。断线时正在进行的一轮可能没有回复，不会自动重发指令。
+- 只想用 USB 时，重新安装登录项并省略 `--wifi`。若还要让小墙停止尝试联网，先暂停服务、连接 USB，再运行 `.venv/bin/python pair_wifi.py --port /dev/cu.usbmodemXXXX --forget`，然后重新安装不含 `--wifi` 的登录项。普通固件升级会保留配对，转交设备前请清除。
+
+### 连接和隐私
+
+小墙主动连接 Mac 的 TCP 43821 端口。Mac 仅在选定网络接口上监听，使用独立配对证书做双向 TLS 验证。小墙先尝试配对时的地址，失败后尝试用 Mac 的本地主机名通过 mDNS 重新查找。更换热点、改名或路由器限制 mDNS 时，可以重新配对。无需设置公网端口转发。无线模式不允许 `--allow-edits`。
+
+配对程序只通过物理 USB 发送 Wi-Fi 凭据与设备身份。Mac 的证书和私钥存放在 Git 忽略的 `.cache/wifi/` 中，不要共享这个目录。配网程序不在 Mac 另存 Wi-Fi 密码。CoreS3 把网络凭据和设备私钥保存在 NVS，本固件没有开启闪存加密。请妥善保管设备和包含 NVS 的完整闪存备份。仅在信任的电脑上配对。
+
+无线和 USB 复用同一套语音、状态、提醒及交互协议。打开唤醒时，麦克风待机音频会通过当前连接传到 Mac 本地检测。摄像头画面仍在板端处理。
+
 ## 和小墙互动
 
 小墙待机时会眨眼、左右张望、发呆、打哈欠。大约 1 分钟没有互动就闭眼打盹。睡觉只是表情变化，顶部仍会显示唤醒开关。
@@ -134,7 +161,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
 **注意周围声音。** 倒计时期间 CoreS3 在本地检测音量，持续的声音可能被当作追问，附近人的话也可能提交给所选服务。没有触发时不会上传这 10 秒的录音。
 
-打开唤醒后，待机音频通过 USB 传到 Mac 进行本地关键词检测，不保存待机录音，也不把它交给 ASR 或 Agent。录制问题、等待结果和播放时暂停唤醒检测。Mac 停止回复心跳约 4.5 秒后，设备停止传送待机音频。短词可能误触发，“小强”等同音词也能唤醒，附近其他人也能发起对话。唤醒模式不接受 `--allow-edits`。问题录音、转写和回复仍按所选服务的配置处理。
+打开唤醒后，待机音频通过 USB 或双向 TLS 连接传到 Mac 进行本地关键词检测，不保存待机录音，也不把它交给 ASR 或 Agent。录制问题、等待结果和播放时暂停唤醒检测。Mac 停止回复心跳约 4.5 秒后，设备停止传送待机音频。短词可能误触发，“小强”等同音词也能唤醒，附近其他人也能发起对话。唤醒模式不接受 `--allow-edits`。问题录音、转写和回复仍按所选服务的配置处理。
 
 ## Mac 登录后自动启动
 
@@ -212,6 +239,9 @@ cp -n hooks.example.json ../.codex/hooks.json
 | [firmware/src/main.cpp](firmware/src/main.cpp) | M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。 |
 | [vision.cpp](firmware/src/vision.cpp) | GC0308 相机及板上人脸检测，使用独立任务处理图像。 |
 | [senses.h](firmware/src/senses.h) | 动作判定、光感平滑和问候冷却。 |
+| [link.cpp](firmware/src/link.cpp) | 管理板端 USB 和无线连接，空闲时切换通道。 |
+| [pair_wifi.py](pair_wifi.py) | 生成配对证书并通过 USB 配网。 |
+| [wireless.py](wireless.py) | Mac 端双向 TLS 服务及分包处理。 |
 | [bridge.py](bridge.py) | 默认用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
 | [wake.py](wake.py) | 本地关键词检测，拼音和显示名称见 [xiaoqiang.txt](xiaoqiang.txt)。 |
 | [autostart.py](autostart.py) | 安装和管理 Mac 登录项。 |
