@@ -12,8 +12,9 @@ MESSAGES = {
     "APPROVE": "有一项操作需要审批，请看电脑。",
     "FAIL": "任务执行失败了，请查看电脑上的提示。",
     "DONE": "任务完成啦，可以查看结果了。",
+    "HELLO": "嗨，见到你真开心。",
 }
-TTL = {"APPROVE": 12, "FAIL": 120, "DONE": 120}
+TTL = {"APPROVE": 12, "FAIL": 120, "DONE": 120, "HELLO": 4}
 
 
 def recent_turns(home, since):
@@ -97,3 +98,6 @@ class Alerts:
         stamp = self.pending.pop(kind, None)
         if stamp is not None and time.time() - stamp <= TTL[kind]:
             return self.audio[kind]
+
+    def welcome(self):
+        self.pending["HELLO"] = time.time()

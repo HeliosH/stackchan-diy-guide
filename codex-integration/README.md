@@ -99,8 +99,27 @@ api_key_env = "STACKCHAN_TTS_KEY"
 | 轻点脸部，或在眼睛上方左右抚摸 | 小墙醒来，眯眼笑，飘出爱心 |
 | 快速点脸三次 | 小墙皱眉，屏幕显示“别戳啦”，约两秒后恢复 |
 | 按住底部文字，或按住脸部约 0.3 秒不滑动 | 等出现“松开发送”再开口，松手提交 |
-| 轻点顶部“监听中” | 关闭或恢复语音唤醒，记住开关 |
+| 轻点右上角“监听中” | 关闭或恢复语音唤醒，记住开关 |
 | 正在收音、播报或等待追问时轻点 | 取消收音、停止播放或结束追问 |
+
+## 相机、动作与自动亮度
+
+使用带 [GC0308、BMI270 和 LTR-553 的 CoreS3](https://docs.m5stack.com/en/core/CoreS3)。首次刷入这版固件时相机默认开启。**左上角“相机开”** 用于关闭或重新开启相机，开关会记住上次选择。右上角单独控制语音唤醒。关闭相机后，动作、触摸、自动亮度和语音对话仍能使用。
+
+| 试试这样做 | 小墙的反应 |
+| --- | --- |
+| 待机时让屏幕下方的镜头正对脸，保持一两秒 | 小墙睁眼，视线左右跟随，出现“你好呀” |
+| 连接开启 `--alerts` 的 Mac 服务 | 看到人脸时还会说“嗨，见到你真开心”，轻点可打断 |
+| 拿起小墙，稍微转动机身 | 睁大眼睛，问“带我去哪儿呀” |
+| 左右倾斜 | 眼睛跟着倾斜，上下错开 |
+| 连续轻晃几下 | 眼睛转圈，显示“哎呀，头好晕” |
+| 遮住屏幕下方的光感几秒，再移开 | 屏幕分档调暗、调亮，避免忽明忽暗 |
+
+拿起和摇晃依据加速度和角速度估计，缓慢平移可能不触发。程序每 400 毫秒读取一次双通道光感，使用相对光强调整背光，不输出照度测量值。光感不可用时保留原亮度。
+
+**视觉和隐私。** 相机在板上采集 320 × 240 画面，空闲时约每 450 毫秒用 ESP-DL 检测一次人脸。程序只判断有没有人脸及其横向位置，不辨认身份、不建立人脸档案、不保存照片，画面和坐标不发给 Mac 或 Codex。开启相机时，打盹期间仍能检测人脸。录音、播报和任务期间暂停新的检测，若要停止采集请关闭相机。
+
+连续两帧检测到人脸才触发问候。持续有人时不会重复播报。要再次触发，需要在检测运行时离开画面至少 15 秒，且两次问候相隔至少 90 秒。启用 `--alerts` 后，Mac 用 `PRESENCE 1` 表示支持问候，板上只发出 `SEEN` 事件。Mac 复用本地合成的问候语，不调用 Agent，不在桥接日志中记录到访。任务提醒优先，超过 4 秒未播的问候自动丢弃。问候不会打开追问窗口。
 
 ## 说“小墙”唤醒
 
@@ -155,7 +174,7 @@ api_key_env = "STACKCHAN_TTS_KEY"
 
 **任务范围。** 登录项用当前账户的默认 Codex 数据目录，监测本机各项目的桌面及交互式 CLI 主会话。完成、失败采用只读 SQLite 适配器，读取 `thread_history_1.sqlite` 和 `state_5.sqlite` 的任务标识、状态、时间与来源等字段，跳过对话正文、命令、工具结果和错误详情。该结构是 Codex 内部实现，版本改变时可能需要更新 [alerts.py](alerts.py)。若无法读取，桥接会记录提示，语音对话仍可用。完成表示一轮结束，不保证测试通过。中断、子代理和单次命令出错不会单独播报。小墙自己发起的语音任务通过原对话回复，Agent 执行失败时播放简短失败提示。
 
-**播报方式。** Mac 启动时用本地系统音色合成三句固定提示，保存在内存中。只在空闲时播放，轻点可打断，播完不开启追问。关闭唤醒不影响主动提醒。审批优先，其次是失败和完成。同类待播事件合并，审批超过 12 秒、任务结果超过 120 秒不再补播。启动和重连时跳过已有记录。可用 `.venv/bin/python autostart.py status` 查看最近状态，`NOTICE END` 表示设备已完成播放。
+**播报方式。** Mac 启动时用本地系统音色合成三句任务提示和一句问候，保存在内存中。只在空闲时播放，轻点可打断，播完不开启追问。关闭唤醒不影响主动提醒。审批优先，其次是失败和完成。同类待播事件合并，审批超过 12 秒、任务结果超过 120 秒不再补播。启动和重连时跳过已有记录。可用 `.venv/bin/python autostart.py status` 查看最近状态，`NOTICE END` 表示设备已完成播放。
 
 要关闭提醒，重新执行原登录项安装命令并去掉 `--alerts`。运行 `.venv/bin/python approval_hook.py uninstall` 可移除本目录对应的审批钩子。前台也可以使用 `.venv/bin/python bridge.py --project .. --wake --alerts`，先停掉占用串口的后台服务。
 
@@ -191,6 +210,8 @@ cp -n hooks.example.json ../.codex/hooks.json
 | 组件 | 作用 |
 | --- | --- |
 | [firmware/src/main.cpp](firmware/src/main.cpp) | M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。 |
+| [vision.cpp](firmware/src/vision.cpp) | GC0308 相机及板上人脸检测，使用独立任务处理图像。 |
+| [senses.h](firmware/src/senses.h) | 动作判定、光感平滑和问候冷却。 |
 | [bridge.py](bridge.py) | 默认用 [Paraformer 小型中英双语模型](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html) 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。 |
 | [wake.py](wake.py) | 本地关键词检测，拼音和显示名称见 [xiaoqiang.txt](xiaoqiang.txt)。 |
 | [autostart.py](autostart.py) | 安装和管理 Mac 登录项。 |
@@ -202,7 +223,7 @@ USB 串口以 115200 打开。握手为 `STACKCHAN 1` / `READY 1`。Mac 端用 `
 
 正常回答的 `PLAY` 末尾可以追加 `FOLLOW`。只在免手动录音的回答自然播放结束后生效。设备重新握手，倒计时期间继续检查心跳。设备发送 `FOLLOW OPEN` 和 `FOLLOW VOICE`、`FOLLOW TIMEOUT` 或 `FOLLOW CANCEL` 记录结果。只有检测到声音且未取消时才发送新一轮 `REC`，会裁掉开口前较长的静音。
 
-在 Mac 上可运行 `c++ -std=c++11 tests/pet_test.cpp -o .cache/pet_test && .cache/pet_test` 检查手势、待机时间和语音检测逻辑。
+在 Mac 上可运行 `c++ -std=c++11 tests/pet_test.cpp -o .cache/pet_test && .cache/pet_test` 检查手势、待机、语音、动作、亮度和问候计时。待机时串口握手后发 `SENSORS` 可查看相机处理帧数、IMU 和光感采样数、相对光强、亮度、倾斜量与剩余堆内存。
 
 CoreS3 的外部 PSRAM 使用四线模式。若串口输出 `opi psram: PSRAM ID read error` 或屏幕显示 `PSRAM unavailable`，检查 [platformio.ini](firmware/platformio.ini) 中的 `qio_qspi` 配置，重新构建并刷写。扬声器测试通过 `INFO` 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 `TEST DONE` 表示播放任务结束，实际声音需现场确认。
 

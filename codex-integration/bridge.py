@@ -204,6 +204,7 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
     alerts = respond.alerts if isinstance(respond, VoiceSession) else None
     offered = None
     following = False
+    welcoming = False
     pending_cue = None
     if wake:
         wake.reset()
@@ -221,12 +222,19 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
             following = line == b"FOLLOW OPEN"
             print(line.decode("ascii"), flush=True)
             continue
+        if line == b"SEEN":
+            if connected and alerts and not following:
+                alerts.welcome()
+            continue
         if line in (b"NOTICE END", b"NOTICE STOP"):
-            print(line.decode("ascii"), flush=True)
+            if not welcoming:
+                print(line.decode("ascii"), flush=True)
+            welcoming = False
             continue
         if line == b"STACKCHAN 1":
             ready = "READY 1 WAKE" if wake else "READY 1"
-            port.write(f"{ready}\nSTATE 0 {desktop_phase()}\n".encode())
+            presence = "PRESENCE 1\n" if alerts else ""
+            port.write(f"{ready}\nSTATE 0 {desktop_phase()}\n{presence}".encode())
             if not connected:
                 print("已连接，可说“小墙”唤醒或按住说话。" if wake else
                       "已连接。按住屏幕说话，松开发送。", flush=True)
@@ -248,7 +256,9 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
                 wake.reset()
             try:
                 send_audio(port, 0, clip)
-                print("已传输提醒", kind, flush=True)
+                welcoming = kind == "HELLO"
+                if not welcoming:
+                    print("已传输提醒", kind, flush=True)
             except ValueError as exc:
                 raise serial.SerialException("提醒传输失败") from exc
             continue

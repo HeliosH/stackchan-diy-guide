@@ -87,6 +87,35 @@ class AlertsTest(unittest.TestCase):
         a.pending = {"APPROVE": time.time()-13, "DONE": time.time()-121}
         self.assertIsNone(a.poll())
 
+    def test_welcome_expires_and_yields_to_task_notifications(self):
+        a = Alerts(self.tts, self.home, self.marker)
+        a.welcome()
+        self.event(10, "completed")
+        self.assertEqual(a.poll(), "DONE")
+        self.assertEqual(a.take("DONE"), b"ok")
+        self.assertEqual(a.poll(), "HELLO")
+        a.pending["HELLO"] -= 5
+        self.assertIsNone(a.poll())
+
+    @patch("bridge.desktop_phase", return_value="IDLE")
+    @patch("builtins.print")
+    def test_presence_greeting_plays_once_without_logging_or_agent(self, log, _phase):
+        port = Mock()
+        a = Alerts(self.tts, self.home, self.marker)
+        session = bridge.VoiceSession(Mock(), Mock(), alerts=a)
+        port.readline.side_effect = [
+            b"SEEN", b"STACKCHAN 1", b"SEEN", b"STACKCHAN 1",
+            b"NOTICE HELLO", b"NEXT 0 0", b"NOTICE END", b"STACKCHAN 1",
+            serial.SerialException()]
+        with self.assertRaises(serial.SerialException):
+            bridge.serve(port, session)
+        self.assertEqual([c.args[0] for c in port.write.call_args_list if
+                          not c.args[0].startswith(b"READY")],
+                         [b"NOTICE HELLO\n", f"PLAY 0 2 {zlib.crc32(b'ok')}\n".encode(), b"ok"])
+        session.respond.assert_not_called()
+        for token in ("HELLO", "SEEN", "NOTICE END"):
+            self.assertNotIn(token, str(log.call_args_list))
+
     def test_voice_agent_failure_uses_in_turn_message_no_followup(self):
         def fail(pcm, progress):
             progress("THINK")
@@ -127,5 +156,6 @@ class AlertsTest(unittest.TestCase):
         alerts.take.assert_called_once_with("FAIL")
         session.respond.assert_not_called()
         self.assertEqual([c.args[0] for c in port.write.call_args_list], [
-            b"READY 1\nSTATE 0 IDLE\n", b"READY 1\nSTATE 0 IDLE\n", b"NOTICE FAIL\n",
+            b"READY 1\nSTATE 0 IDLE\nPRESENCE 1\n", b"READY 1\nSTATE 0 IDLE\nPRESENCE 1\n",
+            b"NOTICE FAIL\n",
             f"PLAY 0 2 {zlib.crc32(b'ok')}\n".encode(), b"ok"])

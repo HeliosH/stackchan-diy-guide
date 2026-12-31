@@ -116,7 +116,7 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 <td>等出现“松开发送”再开口，松手提交</td>
 </tr>
 <tr>
-<td>轻点顶部“监听中”</td>
+<td>轻点右上角“监听中”</td>
 <td>关闭或恢复语音唤醒，记住开关</td>
 </tr>
 <tr>
@@ -124,6 +124,43 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 <td>取消收音、停止播放或结束追问</td>
 </tr>
 </tbody></table></div>
+<h2 id="相机动作与自动亮度">相机、动作与自动亮度</h2>
+<p>使用带 <a href="https://docs.m5stack.com/en/core/CoreS3">GC0308、BMI270 和 LTR-553 的 CoreS3</a>。首次刷入这版固件时相机默认开启。<strong>左上角“相机开”</strong> 用于关闭或重新开启相机，开关会记住上次选择。右上角单独控制语音唤醒。关闭相机后，动作、触摸、自动亮度和语音对话仍能使用。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>试试这样做</th>
+<th>小墙的反应</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>待机时让屏幕下方的镜头正对脸，保持一两秒</td>
+<td>小墙睁眼，视线左右跟随，出现“你好呀”</td>
+</tr>
+<tr>
+<td>连接开启 <code>--alerts</code> 的 Mac 服务</td>
+<td>看到人脸时还会说“嗨，见到你真开心”，轻点可打断</td>
+</tr>
+<tr>
+<td>拿起小墙，稍微转动机身</td>
+<td>睁大眼睛，问“带我去哪儿呀”</td>
+</tr>
+<tr>
+<td>左右倾斜</td>
+<td>眼睛跟着倾斜，上下错开</td>
+</tr>
+<tr>
+<td>连续轻晃几下</td>
+<td>眼睛转圈，显示“哎呀，头好晕”</td>
+</tr>
+<tr>
+<td>遮住屏幕下方的光感几秒，再移开</td>
+<td>屏幕分档调暗、调亮，避免忽明忽暗</td>
+</tr>
+</tbody></table></div>
+<p>拿起和摇晃依据加速度和角速度估计，缓慢平移可能不触发。程序每 400 毫秒读取一次双通道光感，使用相对光强调整背光，不输出照度测量值。光感不可用时保留原亮度。</p>
+<p><strong>视觉和隐私。</strong> 相机在板上采集 320 × 240 画面，空闲时约每 450 毫秒用 ESP-DL 检测一次人脸。程序只判断有没有人脸及其横向位置，不辨认身份、不建立人脸档案、不保存照片，画面和坐标不发给 Mac 或 Codex。开启相机时，打盹期间仍能检测人脸。录音、播报和任务期间暂停新的检测，若要停止采集请关闭相机。</p>
+<p>连续两帧检测到人脸才触发问候。持续有人时不会重复播报。要再次触发，需要在检测运行时离开画面至少 15 秒，且两次问候相隔至少 90 秒。启用 <code>--alerts</code> 后，Mac 用 <code>PRESENCE 1</code> 表示支持问候，板上只发出 <code>SEEN</code> 事件。Mac 复用本地合成的问候语，不调用 Agent，不在桥接日志中记录到访。任务提醒优先，超过 4 秒未播的问候自动丢弃。问候不会打开追问窗口。</p>
 <h2 id="说小墙唤醒">说“小墙”唤醒</h2>
 <p>先刷入本目录的新版固件，退出占用串口的程序。首次使用运行 <code>./setup.sh --wake</code> 安装并校验 <a href="https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html">sherpa-onnx 中文关键词模型</a>。只想前台试用时，运行 <code>.venv/bin/python bridge.py --project .. --wake</code>。省略 <code>--wake</code> 时只支持按住说话。加上 <code>--echo --wake</code> 可以只测试唤醒和原声回放。</p>
 <ol>
@@ -173,7 +210,7 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 </tbody></table></div>
 <p><strong>先审阅审批钩子。</strong> 安装程序在当前用户的 <code>~/.codex/hooks.json</code> 中追加一条 <a href="https://developers.openai.com/codex/hooks/">PermissionRequest 命令钩子</a>，保留已有配置。设置了 <code>CODEX_HOME</code> 时使用对应目录。请在 Mac 新开的 Codex CLI 会话中输入 <code>/hooks</code>，核对并信任 <code>/usr/bin/touch …/codex-integration/.cache/approval-request</code>。若当前客户端未重新加载，重新打开会话。钩子只更新一个空文件的时间，不读取输入、不返回审批决定。审批仍在电脑上完成。未受信任的钩子不会运行，也不会影响完成和失败提醒。仅在客户端发出这个事件时提醒，其他审批机制或自动审查未必触发。提醒不能判定你是否已经点击了审批。</p>
 <p><strong>任务范围。</strong> 登录项用当前账户的默认 Codex 数据目录，监测本机各项目的桌面及交互式 CLI 主会话。完成、失败采用只读 SQLite 适配器，读取 <code>thread_history_1.sqlite</code> 和 <code>state_5.sqlite</code> 的任务标识、状态、时间与来源等字段，跳过对话正文、命令、工具结果和错误详情。该结构是 Codex 内部实现，版本改变时可能需要更新 <a href="alerts.py">alerts.py</a>。若无法读取，桥接会记录提示，语音对话仍可用。完成表示一轮结束，不保证测试通过。中断、子代理和单次命令出错不会单独播报。小墙自己发起的语音任务通过原对话回复，Agent 执行失败时播放简短失败提示。</p>
-<p><strong>播报方式。</strong> Mac 启动时用本地系统音色合成三句固定提示，保存在内存中。只在空闲时播放，轻点可打断，播完不开启追问。关闭唤醒不影响主动提醒。审批优先，其次是失败和完成。同类待播事件合并，审批超过 12 秒、任务结果超过 120 秒不再补播。启动和重连时跳过已有记录。可用 <code>.venv/bin/python autostart.py status</code> 查看最近状态，<code>NOTICE END</code> 表示设备已完成播放。</p>
+<p><strong>播报方式。</strong> Mac 启动时用本地系统音色合成三句任务提示和一句问候，保存在内存中。只在空闲时播放，轻点可打断，播完不开启追问。关闭唤醒不影响主动提醒。审批优先，其次是失败和完成。同类待播事件合并，审批超过 12 秒、任务结果超过 120 秒不再补播。启动和重连时跳过已有记录。可用 <code>.venv/bin/python autostart.py status</code> 查看最近状态，<code>NOTICE END</code> 表示设备已完成播放。</p>
 <p>要关闭提醒，重新执行原登录项安装命令并去掉 <code>--alerts</code>。运行 <code>.venv/bin/python approval_hook.py uninstall</code> 可移除本目录对应的审批钩子。前台也可以使用 <code>.venv/bin/python bridge.py --project .. --wake --alerts</code>，先停掉占用串口的后台服务。</p>
 <h2 id="状态表情和-usb-自动重连">状态表情和 USB 自动重连</h2>
 <p>升级时需要同时更新 Mac 程序和 CoreS3 固件。语音对话默认启用状态联动。桌宠会在识别语音时显示提示，思考时抬眼，执行命令时转动眼珠，修改文件时眼睛变成尖括号，收到回复后眯眼笑。正常播报仍可轻点打断。完成表示 Agent 已给出回复，任务结果以回复为准。默认只读模式下，通常不会出现修改文件的表情。</p>
@@ -206,6 +243,14 @@ cp -n hooks.example.json ../.codex/hooks.json
 <td>M5Unified 驱动触屏、麦克风和扬声器。用 PSRAM 暂存语音，录音和播报分时运行，表情按音量开合嘴巴。</td>
 </tr>
 <tr>
+<td><a href="firmware/src/vision.cpp">vision.cpp</a></td>
+<td>GC0308 相机及板上人脸检测，使用独立任务处理图像。</td>
+</tr>
+<tr>
+<td><a href="firmware/src/senses.h">senses.h</a></td>
+<td>动作判定、光感平滑和问候冷却。</td>
+</tr>
+<tr>
 <td><a href="bridge.py">bridge.py</a></td>
 <td>默认用 <a href="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html">Paraformer 小型中英双语模型</a> 在 Mac 转写，调用 Codex 并按线程 ID 续聊，再用系统 say 合成语音。</td>
 </tr>
@@ -225,7 +270,7 @@ cp -n hooks.example.json ../.codex/hooks.json
 <p>USB 串口以 115200 打开。握手为 <code>STACKCHAN 1</code> / <code>READY 1</code>。Mac 端用 <code>STATE 序号 状态名</code> 更新表情，序号 0 的状态仅在空闲时显示。板端发 <code>REC 序号 字节数 CRC32</code> 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 <code>PLAY 序号 字节数 CRC32</code> 应答，板端用 <code>NEXT 序号 字节偏移</code> 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。</p>
 <p>启用唤醒时，Mac 用 <code>READY 1 WAKE</code> 应答。板端每 100 毫秒发送一帧 <code>MIC 序号 3200 CRC32</code> 和 PCM。检测到关键词后 Mac 发送 <code>LISTEN 序号</code>，板端仅在监听时接受最近 5 帧内的请求。需要提示音时在 <code>LISTEN</code> 末尾追加 <code>CUE</code>，设备停麦并回复 <code>CUE 序号</code> 后，Mac 使用 <code>PLAY 0</code> 发送提示音。播完录音并走常规 <code>REC</code> 流程。</p>
 <p>正常回答的 <code>PLAY</code> 末尾可以追加 <code>FOLLOW</code>。只在免手动录音的回答自然播放结束后生效。设备重新握手，倒计时期间继续检查心跳。设备发送 <code>FOLLOW OPEN</code> 和 <code>FOLLOW VOICE</code>、<code>FOLLOW TIMEOUT</code> 或 <code>FOLLOW CANCEL</code> 记录结果。只有检测到声音且未取消时才发送新一轮 <code>REC</code>，会裁掉开口前较长的静音。</p>
-<p>在 Mac 上可运行 <code>c++ -std=c++11 tests/pet_test.cpp -o .cache/pet_test &amp;&amp; .cache/pet_test</code> 检查手势、待机时间和语音检测逻辑。</p>
+<p>在 Mac 上可运行 <code>c++ -std=c++11 tests/pet_test.cpp -o .cache/pet_test &amp;&amp; .cache/pet_test</code> 检查手势、待机、语音、动作、亮度和问候计时。待机时串口握手后发 <code>SENSORS</code> 可查看相机处理帧数、IMU 和光感采样数、相对光强、亮度、倾斜量与剩余堆内存。</p>
 <p>CoreS3 的外部 PSRAM 使用四线模式。若串口输出 <code>opi psram: PSRAM ID read error</code> 或屏幕显示 <code>PSRAM unavailable</code>，检查 <a href="firmware/platformio.ini">platformio.ini</a> 中的 <code>qio_qspi</code> 配置，重新构建并刷写。扬声器测试通过 <code>INFO</code> 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 <code>TEST DONE</code> 表示播放任务结束，实际声音需现场确认。</p>
 <p>若停在 <code>请连接电脑并启动助手</code>，检查数据线、串口占用和 Mac 端进程。若出现 <code>请查看电脑终端</code>，先看终端原因，再分别用 <code>--self-test</code>、<code>--ask</code> 和 <code>--echo</code> 定位问题。硬件规格和下载模式见 <a href="https://docs.m5stack.com/en/core/CoreS3">M5Stack CoreS3 官方说明</a>。</p>
 <footer>由 Markdown 自动生成。PDF 保持历史版本，接线与固件以本页面为准。自制路线尚需实物验收。</footer></main></body></html>

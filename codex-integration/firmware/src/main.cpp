@@ -3,6 +3,8 @@
 #include <Preferences.h>
 #include <esp_rom_crc.h>
 #include "pet.h"
+#include "senses.h"
+#include "vision.h"
 
 namespace {
 constexpr uint32_t rate = 16000;
@@ -18,6 +20,12 @@ M5Canvas face(&M5.Display);
 int16_t *audio;
 enum State { idle, prompting, continuing, listening, waiting, fetching, speaking, error };
 pet::Pet companion;
+pet::Light light;
+pet::Body body;
+pet::Presence presence;
+uint32_t imuAt, lightAt, helloAt;
+unsigned imuSamples, lightSamples, ambient;
+bool lightReady, hello, welcomeEnabled;
 State state = idle;
 enum Phase { rest, recognizing, thinking, running, editing, done, stopped };
 Phase phase = rest;
@@ -32,10 +40,10 @@ bool paired, touched, testingSpeaker;
 Preferences prefs;
 bool wakeEnabled, muted, streaming, handsFree, triggered;
 bool greeting, followAfterReply, requestCue;
-enum Notice { none, completed, failed, approval };
+enum Notice { none, completed, failed, approval, welcome };
 Notice notice, offered;
-const char *const noticeNames[] = {"", "DONE", "FAIL", "APPROVE"};
-const char *const noticeLabels[] = {"", "任务完成", "任务执行失败", "请在电脑上审批"};
+const char *const noticeNames[] = {"", "DONE", "FAIL", "APPROVE", "HELLO"};
+const char *const noticeLabels[] = {"", "任务完成", "任务执行失败", "请在电脑上审批", "你好呀"};
 unsigned triggerId;
 unsigned sequence, head, sentFrames;
 float noise = 30;
@@ -44,6 +52,48 @@ const char *problem;
 
 bool online() { return paired && millis() - lastReady < 4500; }
 bool canWake() { return online() && wakeEnabled && !muted; }
+
+void sense(bool available) {
+    const auto now = millis();
+    if (lightReady && now - lightAt >= 400) {
+        lightAt = now;
+        // LTR-553 ALS CH1 then CH0, low byte first. Relative light, not lux.
+        uint8_t b[4];
+        if (M5.In_I2C.readRegister(0x23, 0x88, b, 4, 400000)) {
+            ++lightSamples;
+            ambient = (b[0] + (b[1]<<8) + b[2] + (b[3]<<8)) / 2;
+            if (light.sample(ambient)) M5.Display.setBrightness(light.brightness());
+        }
+    }
+    if (available && M5.Imu.isEnabled() && now - imuAt >= 25) {
+        imuAt = now;
+        if (M5.Imu.update() & m5::IMU_Class::sensor_mask_accel) {
+            const auto &d = M5.Imu.getImuData();
+            auto &g = d.gyro;
+            ++imuSamples;
+            float speed = sqrtf(g.x*g.x + g.y*g.y + g.z*g.z);
+            if (body.sample(now, d.accel.x, d.accel.y, d.accel.z, speed) != pet::steady)
+                companion.wake(now);
+        }
+    }
+    int x;
+    if (vision::poll(now, available, x)) {
+        bool arrived = presence.sample(now, x >= 0, (160-x)/8);
+        if (arrived) {
+            companion.wake(now);
+            hello = true;
+            helloAt = now;
+        }
+    }
+    // The Mac can take longer to start than the camera. Only announce a
+    // pending arrival while the person is still visible and the host opted in.
+    if (hello && (!vision::enabled() || !presence.watching(now))) hello = false;
+    if (hello && available && online() && welcomeEnabled) {
+        Serial.print("SEEN\n");
+        Serial.flush();
+        hello = false;
+    }
+}
 
 void stopStream() {
     if (!streaming) return;
@@ -122,11 +172,15 @@ void drawFace() {
     if (now - smileAt > 1800) smiling = false;
     Phase visible = state == waiting ? phase : rest;
     if (state == idle && online()) visible = smiling ? done : phase;
-    if (notice == completed) visible = done;
+    if (notice == completed || notice == welcome) visible = done;
     if (notice == failed) visible = stopped;
     const bool busy = visible == running || visible == editing;
     const bool resting = state == idle && visible == rest;
-    const auto mood = resting ? companion.mood(now) : pet::calm;
+    const auto motion = resting ? body.visible(now) : pet::steady;
+    const bool tracking = resting && vision::enabled() && presence.watching(now);
+    auto mood = resting ? companion.mood(now) : pet::calm;
+    if (motion != pet::steady || (tracking && mood != pet::happy && mood != pet::grumpy))
+        mood = pet::calm;
     const auto age = now - companion.activeAt;
     const bool asleep = mood == pet::sleeping;
     const bool angry = mood == pet::grumpy;
@@ -134,6 +188,9 @@ void drawFace() {
     int look = visible == thinking ? 9 : roundf(4 * sinf(now * .0012f));
     if (mood == pet::curious) look = roundf(20 * sinf((age%18000 - 4500) * PI/2200));
     if (angry) look = roundf(3*sinf(age*.035f));
+    if (tracking && mood == pet::calm) look = presence.gaze;
+    int roll = resting && !asleep ? roundf(14 * std::max(-1.f, std::min(1.f, body.lean))) : 0;
+    if (resting) look += roll;
     int y = 98 + bob - (state == waiting ? 9 : 0);
     if (asleep) y = 108 + roundf(5 * sinf(age*.0017f));
     if (mood == pet::happy) y -= roundf(9 * fabsf(sinf(age*.009f)));
@@ -144,30 +201,45 @@ void drawFace() {
     face.setTextDatum(middle_center);
     face.setTextColor(accent);
     face.setFont(&fonts::Font0);
-    if (state == idle && online() && wakeEnabled) {
+    if (state == idle) {
         face.setFont(&fonts::efontCN_16);
-        face.setTextColor(muted ? coral : mint);
-        face.drawString(muted ? "唤醒已关 · 点此开启" : "监听中 · 点此关闭", 160, 24);
+        face.setTextColor(vision::enabled() ? mint : coral);
+        face.fillCircle(18, 24, 4, vision::enabled() ? mint : coral);
+        face.drawString(vision::enabled() ? "相机开" : vision::failed() ? "相机异常" : "相机关", 64, 24);
+        if (online() && wakeEnabled) {
+            face.setTextColor(muted ? coral : mint);
+            face.drawString(muted ? "唤醒已关 · 点此开启" : "监听中 · 点此关闭", 214, 24);
+        }
     } else {
         face.drawString("S T A C K  /  0 1", 160, 24);
     }
     decoration(mood, age, y);
     for (int side : {-1, 1}) {
         const int x = 160 + side * 66 + look;
-        face.fillRoundRect(x - 15, y + 29, 30, 7, 3, mood == pet::happy ? coral : 0xB30C);
-        if (notice == approval) {
+        const int eye = y + side * roll;
+        face.fillRoundRect(x - 15, eye + 29, 30, 7, 3, mood == pet::happy ? coral : 0xB30C);
+        if (motion == pet::shaken) {
+            for (int i = 0; i < 100; ++i) {
+                float a = i*.14f + now*.009f;
+                face.fillCircle(x + roundf(i*.21f*cosf(a)), eye + roundf(i*.21f*sinf(a)), 2, milk);
+            }
+        } else if (motion == pet::lifted) {
+            face.fillEllipse(x, eye, 19, 23, milk);
+            face.fillCircle(x+3, eye-4, 9, ink);
+            face.fillCircle(x, eye-7, 3, mint);
+        } else if (notice == approval) {
             face.fillRoundRect(x-5, y-23, 10, 29, 5, 0xFE68);
             face.fillCircle(x, y+18, 6, 0xFE68);
         } else if (asleep || yawn > .25f) {
             for (int i = -16; i <= 16; ++i)
-                face.fillCircle(x+i, y+5-i*i/42, 2, milk);
+                face.fillCircle(x+i, eye+5-i*i/42, 2, milk);
         } else if (angry) {
-            face.fillRoundRect(x-9, y-3, 18, 21, 8, milk);
+            face.fillRoundRect(x-9, eye-3, 18, 21, 8, milk);
             for (int i = -19; i <= 19; ++i)
-                face.fillCircle(x+i, y-10-side*i/3, 3, coral);
+                face.fillCircle(x+i, eye-10-side*i/3, 3, coral);
         } else if (visible == done || mood == pet::happy) {
             for (int i = -16; i <= 16; ++i)
-                face.fillCircle(x+i, y-6+i*i/18, 3, milk);
+                face.fillCircle(x+i, eye-6+i*i/18, 3, milk);
         } else if (visible == editing) {
             // A pair of animated angle brackets.
             for (int i = -14; i <= 14; ++i)
@@ -176,10 +248,10 @@ void drawFace() {
             face.fillRoundRect(x-17, y-10, 34, 20, 9, milk);
             face.fillCircle(x+roundf(9*sinf(now*.009f)), y, 6, ink);
         } else if (blink) {
-            face.fillRoundRect(x - 17, y, 34, 5, 2, milk);
+            face.fillRoundRect(x - 17, eye, 34, 5, 2, milk);
         } else {
             int h = state == listening ? 47 : 38;
-            int eyeY = mood == pet::daydream ? y - 9 : y;
+            int eyeY = mood == pet::daydream ? eye - 9 : eye;
             face.fillRoundRect(x - 14, eyeY - h/2, 28, h, 14, milk);
             face.fillCircle(x + 4 + look/4, eyeY - 6, 4, ink);
         }
@@ -192,6 +264,8 @@ void drawFace() {
             peak = std::max(peak, abs(int(audio[i])));
         int h = std::min(16, 3 + peak / 850);
         face.fillEllipse(160, mouth, 17, h, coral);
+    } else if (motion != pet::steady) {
+        face.fillEllipse(160, mouth, 8, 10, coral);
     } else if (asleep || mood == pet::daydream || yawn > 0) {
         int r = asleep ? 5 + roundf(2*sinf(age*.0017f)) : 5 + roundf(13*yawn);
         face.fillEllipse(160, mouth, 4+r/2, r, asleep ? milk : coral);
@@ -209,6 +283,9 @@ void drawFace() {
     if (mood == pet::happy) label = "再摸摸嘛";
     if (angry) label = "别戳啦";
     if (asleep) label = canWake() ? "叫小墙就醒" : "摸摸我就醒";
+    if (tracking && now - helloAt < 2600) label = "你好呀";
+    if (motion == pet::lifted) label = "带我去哪儿呀";
+    if (motion == pet::shaken) label = "哎呀，头好晕";
     if (state == continuing) {
         label = "可以追问，轻点结束";
         int left = std::max(0, 10000 - int(elapsed));
@@ -398,15 +475,18 @@ void command() {
         }
     } else if (line == "READY 1" || line == "READY 1 WAKE") {
         paired = true;
+        welcomeEnabled = false;
         wakeEnabled = line == "READY 1 WAKE";
         lastReady = millis();
+    } else if (line == "PRESENCE 1" && online()) {
+        welcomeEnabled = true;
     } else if (state == idle && canWake() && streaming &&
                sscanf(line.c_str(), "LISTEN %u %9s", &id, name) >= 1 && sequence - id < sentFrames) {
         triggered = true;
         requestCue = strcmp(name, "CUE") == 0;
         triggerId = id;
     } else if (state == idle && online() && sscanf(line.c_str(), "NOTICE %9s", name) == 1) {
-        for (Notice kind : {completed, failed, approval}) {
+        for (Notice kind : {completed, failed, approval, welcome}) {
             if (strcmp(name, noticeNames[kind]) == 0) offered = kind;
         }
     } else if (state == prompting &&
@@ -414,6 +494,11 @@ void command() {
         if (bytes > (notice == none ? 4u : 16u) * rate) return fail("提示音过长");
         greeting = notice == none;
         playReply(id, bytes, crc);
+    } else if (state == idle && online() && line == "SENSORS") {
+        Serial.printf("SENSORS cam=%d frames=%u imu=%u als=%u raw=%u brightness=%d tilt=%d heap=%u\n",
+                      vision::enabled(), vision::frames(), imuSamples, lightSamples, ambient,
+                      light.brightness(), int(body.lean*100), ESP.getFreeHeap());
+        Serial.flush();
     } else if (state == idle && online() && line == "INFO") {
         Serial.printf("INFO psram=%u touch=%d mic=%d speaker=%d phase=%s\n",
                       unsigned(ESP.getPsramSize()), M5.Touch.isEnabled(),
@@ -454,8 +539,8 @@ void setup() {
     Serial.setTxTimeoutMs(500);
     Serial.begin(115200);
     Serial.setTimeout(3000);
-    M5.Speaker.end();
-    M5.Mic.end();
+    if (M5.Speaker.isRunning()) M5.Speaker.end();
+    if (M5.Mic.isRunning()) M5.Mic.end();
     M5.Display.setBrightness(120);
     face.setPsram(true);
     audio = static_cast<int16_t *>(ps_malloc(capacity));
@@ -466,6 +551,9 @@ void setup() {
     }
     line.reserve(80);
     if (prefs.begin("stackchan")) muted = prefs.getBool("muted", false);
+    if (prefs.getBool("camera", true)) vision::start();
+    else vision::stop();
+    lightReady = M5.In_I2C.writeRegister8(0x23, 0x80, 0x01, 400000);
     turn = esp_random();
     enter(idle);
 }
@@ -476,6 +564,7 @@ void loop() {
     bool pressed = down && !touched;
     touched = down;
     pollSerial();
+    sense(state == idle && phase == rest && !down && !triggered && offered == none);
     if (state == idle) {
         if (millis() - lastStatus > 4500) {
             phase = rest;
@@ -483,10 +572,19 @@ void loop() {
         }
         heartbeat();
         const auto &touch = M5.Touch.getDetail();
-        const bool switchHit = online() && pressed && wakeEnabled && touch.y < 48;
+        const bool cameraHit = pressed && touch.y < 48 && touch.x < 112;
+        const bool switchHit = !cameraHit && online() && pressed && wakeEnabled && touch.y < 48;
         const bool talkHit = online() && pressed && touch.y >= 172;
-        const auto gesture = companion.touch(millis(), pressed && !switchHit && !talkHit, down, touch.x);
-        if (switchHit) {
+        const auto gesture = companion.touch(millis(), pressed && !cameraHit && !switchHit && !talkHit, down, touch.x);
+        if (cameraHit) {
+            stopStream();
+            companion.wake(millis());
+            hello = false;
+            presence = {};
+            if (vision::enabled()) vision::stop();
+            else vision::start();
+            prefs.putBool("camera", vision::enabled());
+        } else if (switchHit) {
             companion.wake(millis());
             muted = !muted;
             prefs.putBool("muted", muted);
@@ -502,7 +600,8 @@ void loop() {
                 Serial.printf("CUE %u\n", triggerId);
                 Serial.flush();
             } else recordTurn(true);
-        } else if (offered != none && !down && online()) {
+        } else if (offered != none && !down && online() &&
+                   (offered != welcome || (vision::enabled() && welcomeEnabled && phase == rest))) {
             stopStream();
             notice = offered;
             enter(prompting);
