@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--project", type=Path, default=ROOT.parent)
     parser.add_argument("--port")
     parser.add_argument("--wake", action="store_true")
+    parser.add_argument("--no-follow-up", action="store_true")
     opts = parser.parse_args()
     if sys.platform != "darwin" or os.getuid() == 0:
         parser.error("请在 Mac 登录账户中运行，不要使用 sudo")
@@ -71,6 +72,8 @@ def main():
         if not device or not device.serial_number:
             parser.error("请接入有 USB 序列号的 CoreS3，多台设备请用 --port 指定")
         job = definition(device.serial_number, opts.config, opts.project, opts.wake)
+        if opts.no_follow_up:
+            job["ProgramArguments"].append("--no-follow-up")
         subprocess.run(job["ProgramArguments"] + ["--check-config"], check=True)
         PLIST.parent.mkdir(exist_ok=True, parents=True)
         LOG.parent.mkdir(exist_ok=True, parents=True, mode=0o700)

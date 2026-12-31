@@ -9,6 +9,7 @@ import sys
 import zlib
 from pathlib import Path
 
+import numpy as np
 import serial
 from serial.tools import list_ports
 
@@ -50,10 +51,24 @@ def control_line(port):
     raise ValueError("串口没有返回控制消息")
 
 
-def send_audio(port, turn, pcm):
+def wake_cue(tts):
+    """Generate once per launch. Trim TTS padding so the mic opens promptly."""
+    pcm = tts.synthesize("我在")
+    samples = np.frombuffer(pcm, dtype="<i2")
+    active = np.flatnonzero(np.abs(samples.astype(np.int32)) > 100)
+    if not len(active):
+        raise ValueError("唤醒提示音无声")
+    clip = samples[max(0, active[0] - RATE // 25):active[-1] + RATE // 12]
+    if len(clip) > 2 * RATE:
+        raise ValueError("唤醒提示音超过两秒")
+    return clip.tobytes()
+
+
+def send_audio(port, turn, pcm, *, follow=False):
     if not 0 < len(pcm) <= MAX_REPLY or len(pcm) % 2:
         raise ValueError("回复大小不合法")
-    port.write(f"PLAY {turn} {len(pcm)} {zlib.crc32(pcm)}\n".encode())
+    flag = " FOLLOW" if follow else ""
+    port.write(f"PLAY {turn} {len(pcm)} {zlib.crc32(pcm)}{flag}\n".encode())
     # Device requests one block at a time to avoid overflowing its USB RX queue.
     for offset in range(0, len(pcm), CHUNK):
         if control_line(port) != f"NEXT {turn} {offset}".encode():
@@ -86,12 +101,16 @@ def speaker_test(port, pcm):
 
 class VoiceSession:
     """Keep providers across connections. Only the main thread touches USB."""
-    def __init__(self, executor, respond):
+    def __init__(self, executor, respond, *, cue=b"", follow=False):
         self.executor = executor
         self.respond = respond
         self.pending = None
+        self.cue = cue
+        self.follow = follow
+        self.offer_follow = False
 
     def __call__(self, port, turn, pcm):
+        self.offer_follow = False
         if self.pending and not self.pending.done():
             raise RuntimeError("上一轮仍在执行，请稍后重试")
         events = queue.SimpleQueue()
@@ -109,7 +128,9 @@ class VoiceSession:
             if port.in_waiting and port.readline(100).strip() == b"STACKCHAN 1":
                 raise serial.SerialException("设备已重启")
             if self.pending.done() and events.empty() and now >= hold:
-                return self.pending.result()
+                result = self.pending.result()
+                self.offer_follow = self.follow and phase == "DONE"
+                return result
             if now < hold:
                 time.sleep(0.05)
                 continue
@@ -167,6 +188,8 @@ def connect_loop(requested, respond, wake=None, identity=None):
 
 def serve(port, respond, on_connected=lambda: None, wake=None):
     connected = False
+    session = respond if isinstance(respond, VoiceSession) and wake else None
+    pending_cue = None
     if wake:
         wake.reset()
     last_seen = time.monotonic()
@@ -179,6 +202,9 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
                 raise serial.SerialException("未收到设备心跳")
             continue
         last_seen = time.monotonic()
+        if line in (b"FOLLOW OPEN", b"FOLLOW CANCEL", b"FOLLOW VOICE", b"FOLLOW TIMEOUT"):
+            print(line.decode("ascii"), flush=True)
+            continue
         if line == b"STACKCHAN 1":
             ready = "READY 1 WAKE" if wake else "READY 1"
             port.write(f"{ready}\nSTATE 0 {desktop_phase()}\n".encode())
@@ -198,13 +224,26 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
             except ValueError as exc:
                 raise serial.SerialException("监听传输中断") from exc
             if connected and wake and zlib.crc32(pcm) == crc and wake.feed(seq, pcm):
-                port.write(f"LISTEN {seq}\n".encode())
+                pending_cue = seq if session and session.cue else None
+                suffix = " CUE" if pending_cue is not None else ""
+                port.write(f"LISTEN {seq}{suffix}\n".encode())
                 print("已检测到唤醒词", flush=True)
+            continue
+        # The device drains the mic before requesting playback. Any previous
+        # MIC packets have now been consumed, so NEXT cannot race with them.
+        if pending_cue is not None and line == f"CUE {pending_cue}".encode():
+            pending_cue = None
+            try:
+                send_audio(port, 0, session.cue)
+                print("唤醒提示音已传输", flush=True)
+            except ValueError as exc:
+                raise serial.SerialException("唤醒提示音传输失败") from exc
             continue
         match = re.fullmatch(rb"REC (\d{1,10}) (\d{1,6}) (\d{1,10})", line)
         if not connected or not match:
             continue
         turn, size, checksum = map(int, match.groups())
+        pending_cue = None
         if wake:
             wake.reset()
         try:
@@ -213,7 +252,7 @@ def serve(port, respond, on_connected=lambda: None, wake=None):
                 raise ValueError("录音校验失败")
             print("已收到录音", flush=True)
             reply = respond(port, turn, pcm)
-            send_audio(port, turn, reply)
+            send_audio(port, turn, reply, follow=bool(session and session.offer_follow))
             print("回复音频已传输", flush=True)
             last_seen = time.monotonic()
         except serial.SerialException:
@@ -271,6 +310,7 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--device-id", help="按 USB 序列号绑定设备")
     parser.add_argument("--wake", action="store_true", help="使用本机模型检测“小墙”")
+    parser.add_argument("--no-follow-up", action="store_true", help="每轮都需要说唤醒词")
     parser.add_argument("--background", action="store_true", help="隐藏对话内容")
     parser.add_argument("--allow-edits", action="store_true")
     opts = parser.parse_args()
@@ -319,7 +359,14 @@ def main():
             return voice_turn(pcm, asr, agent, tts, progress, background=opts.background)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        connect_loop(opts.port, VoiceSession(executor, respond), wake, opts.device_id)
+        cue = b""
+        if wake:
+            try:
+                cue = wake_cue(tts)
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+                print("提示音生成失败，保留屏幕唤醒提示", flush=True)
+        session = VoiceSession(executor, respond, cue=cue, follow=not opts.no_follow_up)
+        connect_loop(opts.port, session, wake, opts.device_id)
 
 
 if __name__ == "__main__":

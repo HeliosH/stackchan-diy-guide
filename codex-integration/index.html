@@ -9,7 +9,7 @@ pre{overflow:auto;background:#f0f3f7;padding:16px;border-radius:8px;line-height:
 img{display:block;max-width:100%;max-height:540px;object-fit:contain;margin:18px auto}nav,footer{font-size:14px;color:#596a7c}nav{padding-bottom:16px;border-bottom:1px solid #e4e8ee}footer{margin-top:36px;border-top:1px solid #e4e8ee;padding-top:16px}
 @media(max-width:640px){main{margin:0;padding:20px;border:0;border-radius:0}h1{font-size:25px}pre{font-size:12px}}
 </style></head><body><main><nav><a href="../index.html">指南首页</a> · <a href="README.md">Markdown 源文档</a></nav><h1 id="让-cores3-陪你和-codex-对话">让 CoreS3 陪你和 Codex 对话</h1>
-<p>把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。也可以开启本地唤醒，说“小墙”，等屏幕显示“我在听”再提问。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。</p>
+<p>把 M5Stack CoreS3 通过 USB-C 数据线连到 Mac。按住屏幕说“帮我介绍一下这个项目”，松手后，机器人会思考、眨眼，再用内置扬声器回答。也可以开启本地唤醒，说“小墙”，听到“我在”后再提问。下一轮可以接着问“从哪个文件开始读”。只需主机，不需要底座、舵机、SD 卡或 Wi-Fi 配网。</p>
 <p>这是一个独立的 Arduino 固件。刷写会覆盖原有程序，若要保留原系统，请先备份固件和配置。本版不加载仓库里的 Moddable 模组，也不控制舵机。已有固件包和组装教程仍在<a href="../index.html">仓库首页</a>。</p>
 <h2 id="先在-mac-上试一下">先在 Mac 上试一下</h2>
 <p>以下命令均在 <code>codex-integration/</code> 执行。开发环境为 macOS、Python 3.12、已登录的 Codex CLI 和系统普通话语音 Tingting。确认终端能运行 <code>codex login status</code>。找不到命令时，先按 <a href="https://developers.openai.com/codex/cli/">Codex CLI 文档</a>安装并登录。</p>
@@ -94,13 +94,46 @@ api_key_env = &quot;STACKCHAN_TTS_KEY&quot;
 <p>把 <code>--project</code> 换成你要聊的本地项目目录，省略时默认使用本目录。若连接了多台 ESP 设备，追加 <code>--port /dev/cu.usbmodemXXXX</code>。普通对话和 <code>--echo</code> 会等待设备接入并自动重连。刷写固件或运行独立的扬声器测试前，请先用 Ctrl+C 退出占用串口的桥接程序。</p>
 </li>
 </ol>
+<h2 id="和小墙互动">和小墙互动</h2>
+<p>小墙待机时会眨眼、左右张望、发呆、打哈欠。大约 1 分钟没有互动就闭眼打盹。睡觉只是表情变化，顶部仍会显示唤醒开关。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>操作</th>
+<th>反应</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>轻点脸部，或在眼睛上方左右抚摸</td>
+<td>小墙醒来，眯眼笑，飘出爱心</td>
+</tr>
+<tr>
+<td>快速点脸三次</td>
+<td>小墙皱眉，屏幕显示“别戳啦”，约两秒后恢复</td>
+</tr>
+<tr>
+<td>按住底部文字，或按住脸部约 0.3 秒不滑动</td>
+<td>等出现“松开发送”再开口，松手提交</td>
+</tr>
+<tr>
+<td>轻点顶部“监听中”</td>
+<td>关闭或恢复语音唤醒，记住开关</td>
+</tr>
+<tr>
+<td>正在收音、播报或等待追问时轻点</td>
+<td>取消收音、停止播放或结束追问</td>
+</tr>
+</tbody></table></div>
 <h2 id="说小墙唤醒">说“小墙”唤醒</h2>
 <p>先刷入本目录的新版固件，退出占用串口的程序。首次使用运行 <code>./setup.sh --wake</code> 安装并校验 <a href="https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html">sherpa-onnx 中文关键词模型</a>。只想前台试用时，运行 <code>.venv/bin/python bridge.py --project .. --wake</code>。省略 <code>--wake</code> 时只支持按住说话。加上 <code>--echo --wake</code> 可以只测试唤醒和原声回放。</p>
 <ol>
-<li>看到顶部“监听中”，对着 CoreS3 说“小墙”。等屏幕显示“我在听”后，再说问题。唤醒词和问题之间要留出停顿。</li>
+<li>看到顶部“监听中”，对着 CoreS3 说“小墙”。听到“我在”、看到“我在听”后再提问。提示音播放期间麦克风暂停收音。</li>
 <li>停顿约 1 秒自动提交，最长 15 秒。若约 5 秒没有检测到说话声，自动回到待机。收音时轻点屏幕取消，播报时轻点可打断。</li>
-<li>待机时轻点顶部即可关闭或恢复唤醒，设备会记住开关。关闭后仍可按住屏幕中下部说话。</li>
+<li>语音唤醒发起的回答播完后，屏幕会显示“可以追问”和倒计时条。10 秒内直接开口即可续问，每次正常回答后重新计时。例如先问“一加一等于几”，听到答案后接着问“再加三呢”。倒计时结束后再次说“小墙”即可，仍沿用当前会话。</li>
+<li>轻点屏幕即可结束追问。按住说话、打断播报、空转写、重置会话和原声回放都不会开启追问。要保留唤醒但关闭连续收音，在前台启动或登录项安装命令中追加 <code>--no-follow-up</code>。</li>
 </ol>
+<p>正常对话模式在启动时通过所选 TTS 合成一次“我在”，在内存中复用。外部 TTS 可能收取费用。提示音不可用或使用 <code>--echo</code> 时，以屏幕“我在听”为准。</p>
+<p><strong>注意周围声音。</strong> 倒计时期间 CoreS3 在本地检测音量，持续的声音可能被当作追问，附近人的话也可能提交给所选服务。没有触发时不会上传这 10 秒的录音。</p>
 <p>打开唤醒后，待机音频通过 USB 传到 Mac 进行本地关键词检测，不保存待机录音，也不把它交给 ASR 或 Agent。录制问题、等待结果和播放时暂停唤醒检测。Mac 停止回复心跳约 4.5 秒后，设备停止传送待机音频。短词可能误触发，“小强”等同音词也能唤醒，附近其他人也能发起对话。唤醒模式不接受 <code>--allow-edits</code>。问题录音、转写和回复仍按所选服务的配置处理。</p>
 <h2 id="mac-登录后自动启动">Mac 登录后自动启动</h2>
 <p>接好目标设备，先退出前台桥接程序。以下命令为当前用户安装登录项并立即启动，无需 sudo。若还没有安装语音模型，先运行 <code>./setup.sh --wake</code>。</p>
@@ -161,7 +194,9 @@ cp -n hooks.example.json ../.codex/hooks.json
 </tr>
 </tbody></table></div>
 <p>USB 串口以 115200 打开。握手为 <code>STACKCHAN 1</code> / <code>READY 1</code>。Mac 端用 <code>STATE 序号 状态名</code> 更新表情，序号 0 的状态仅在空闲时显示。板端发 <code>REC 序号 字节数 CRC32</code> 后跟 16 kHz、单声道、16 位小端 PCM。Mac 用 <code>PLAY 序号 字节数 CRC32</code> 应答，板端用 <code>NEXT 序号 字节偏移</code> 每次取最多 2048 字节。控制行以换行符结尾。CRC32 只检测传输错误，不认证设备。只连接自己信任的硬件。</p>
-<p>启用唤醒时，Mac 用 <code>READY 1 WAKE</code> 应答。板端每 100 毫秒发送一帧 <code>MIC 序号 3200 CRC32</code> 和 PCM。检测到关键词后 Mac 发送 <code>LISTEN 序号</code>，板端仅在监听时接受最近 5 帧内的请求。随后录音并走常规 <code>REC</code> 流程。</p>
+<p>启用唤醒时，Mac 用 <code>READY 1 WAKE</code> 应答。板端每 100 毫秒发送一帧 <code>MIC 序号 3200 CRC32</code> 和 PCM。检测到关键词后 Mac 发送 <code>LISTEN 序号</code>，板端仅在监听时接受最近 5 帧内的请求。需要提示音时在 <code>LISTEN</code> 末尾追加 <code>CUE</code>，设备停麦并回复 <code>CUE 序号</code> 后，Mac 使用 <code>PLAY 0</code> 发送提示音。播完录音并走常规 <code>REC</code> 流程。</p>
+<p>正常回答的 <code>PLAY</code> 末尾可以追加 <code>FOLLOW</code>。只在免手动录音的回答自然播放结束后生效。设备重新握手，倒计时期间继续检查心跳。设备发送 <code>FOLLOW OPEN</code> 和 <code>FOLLOW VOICE</code>、<code>FOLLOW TIMEOUT</code> 或 <code>FOLLOW CANCEL</code> 记录结果。只有检测到声音且未取消时才发送新一轮 <code>REC</code>，会裁掉开口前较长的静音。</p>
+<p>在 Mac 上可运行 <code>c++ -std=c++11 tests/pet_test.cpp -o .cache/pet_test &amp;&amp; .cache/pet_test</code> 检查手势、待机时间和语音检测逻辑。</p>
 <p>CoreS3 的外部 PSRAM 使用四线模式。若串口输出 <code>opi psram: PSRAM ID read error</code> 或屏幕显示 <code>PSRAM unavailable</code>，检查 <a href="firmware/platformio.ini">platformio.ini</a> 中的 <code>qio_qspi</code> 配置，重新构建并刷写。扬声器测试通过 <code>INFO</code> 查看驱动状态，使用保留的序号 0 传输测试语音。设备报告 <code>TEST DONE</code> 表示播放任务结束，实际声音需现场确认。</p>
 <p>若停在 <code>请连接电脑并启动助手</code>，检查数据线、串口占用和 Mac 端进程。若出现 <code>请查看电脑终端</code>，先看终端原因，再分别用 <code>--self-test</code>、<code>--ask</code> 和 <code>--echo</code> 定位问题。硬件规格和下载模式见 <a href="https://docs.m5stack.com/en/core/CoreS3">M5Stack CoreS3 官方说明</a>。</p>
 <footer>由 Markdown 自动生成。PDF 保持历史版本，接线与固件以本页面为准。自制路线尚需实物验收。</footer></main></body></html>
